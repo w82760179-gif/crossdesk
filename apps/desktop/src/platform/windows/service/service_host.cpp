@@ -626,45 +626,36 @@ bool QuerySessionLockState(DWORD session_id, bool* session_locked_out) {
   return success;
 }
 
-bool IsProcessRunningInSession(const wchar_t* executable_name,
-                               DWORD session_id) {
-  if (executable_name == nullptr || executable_name[0] == L'\0') {
-    return false;
-  }
-
+void QuerySessionSecurityUiProcesses(DWORD session_id, bool* logon_ui_out,
+                                     bool* consent_ui_out) {
+  bool logon_ui = false;
+  bool consent_ui = false;
   HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-  if (snapshot == INVALID_HANDLE_VALUE) {
-    return false;
+  if (snapshot != INVALID_HANDLE_VALUE) {
+    PROCESSENTRY32W entry{};
+    entry.dwSize = sizeof(entry);
+    if (Process32FirstW(snapshot, &entry)) {
+      do {
+        const bool is_logon_ui =
+            !logon_ui && _wcsicmp(entry.szExeFile, L"LogonUI.exe") == 0;
+        const bool is_consent_ui =
+            !consent_ui && _wcsicmp(entry.szExeFile, L"Consent.exe") == 0;
+        if (!is_logon_ui && !is_consent_ui) {
+          continue;
+        }
+        DWORD process_session_id = 0xFFFFFFFF;
+        if (ProcessIdToSessionId(entry.th32ProcessID, &process_session_id) &&
+            process_session_id == session_id) {
+          if (is_logon_ui) logon_ui = true;
+          if (is_consent_ui) consent_ui = true;
+          if (logon_ui && consent_ui) break;
+        }
+      } while (Process32NextW(snapshot, &entry));
+    }
+    CloseHandle(snapshot);
   }
-
-  PROCESSENTRY32W entry{};
-  entry.dwSize = sizeof(entry);
-  bool found = false;
-  if (Process32FirstW(snapshot, &entry)) {
-    do {
-      if (_wcsicmp(entry.szExeFile, executable_name) != 0) {
-        continue;
-      }
-
-      DWORD process_session_id = 0xFFFFFFFF;
-      if (ProcessIdToSessionId(entry.th32ProcessID, &process_session_id) &&
-          process_session_id == session_id) {
-        found = true;
-        break;
-      }
-    } while (Process32NextW(snapshot, &entry));
-  }
-
-  CloseHandle(snapshot);
-  return found;
-}
-
-bool IsLogonUiRunningInSession(DWORD session_id) {
-  return IsProcessRunningInSession(L"LogonUI.exe", session_id);
-}
-
-bool IsConsentUiRunningInSession(DWORD session_id) {
-  return IsProcessRunningInSession(L"Consent.exe", session_id);
+  if (logon_ui_out) *logon_ui_out = logon_ui;
+  if (consent_ui_out) *consent_ui_out = consent_ui;
 }
 
 InputDesktopInfo GetInputDesktopInfo() {
@@ -1462,20 +1453,37 @@ void CrossDeskServiceHost::RefreshSessionState() {
   // querying Windows: status and input requests only need the last sample.
   const ULONGLONG probe_started = GetTickCount64();
   uint64_t generation = 0;
+  DWORD cached_active_session = 0xFFFFFFFF;
+  bool helper_ready = false;
+  bool helper_logon_ui = false;
+  bool helper_consent_ui = false;
   {
     std::lock_guard lock(state_mutex_);
     generation = session_state_generation_;
+    cached_active_session = active_session_id_;
+    helper_ready = session_helper_status_ok_;
+    helper_logon_ui = session_helper_report_logon_ui_visible_;
+    helper_consent_ui = session_helper_report_consent_ui_visible_;
   }
   const DWORD session = WTSGetActiveConsoleSessionId();
   DWORD process_session = 0xFFFFFFFF;
   ProcessIdToSessionId(GetCurrentProcessId(), &process_session);
-  const bool logon_ui = IsLogonUiRunningInSession(session);
-  const bool consent_ui = IsConsentUiRunningInSession(session);
   const InputDesktopInfo desktop = GetInputDesktopInfo();
+  const bool secure_desktop_now =
+      _stricmp(desktop.name.c_str(), "Winlogon") == 0;
   std::wstring username;
   const bool prelogin = !GetSessionUserName(session, &username) || username.empty();
   bool locked = false;
   const bool lock_known = QuerySessionLockState(session, &locked);
+  bool logon_ui = helper_logon_ui;
+  bool consent_ui = helper_consent_ui;
+  const bool need_process_scan =
+      !helper_ready || session != cached_active_session || prelogin ||
+      !lock_known || locked || secure_desktop_now || helper_logon_ui ||
+      helper_consent_ui;
+  if (need_process_scan) {
+    QuerySessionSecurityUiProcesses(session, &logon_ui, &consent_ui);
+  }
 
   std::lock_guard<std::mutex> lock(state_mutex_);
   if (generation != session_state_generation_ ||
@@ -2315,7 +2323,19 @@ void CrossDeskServiceHost::SessionStateLoop() {
   HANDLE events[] = {stop_event_, session_state_event_};
   while (WaitForSingleObject(stop_event_, 0) != WAIT_OBJECT_0) {
     RefreshInteractiveState();
-    if (WaitForMultipleObjects(2, events, FALSE, 250) == WAIT_OBJECT_0) break;
+    DWORD poll_ms = 250;
+    {
+      std::lock_guard<std::mutex> lock(state_mutex_);
+      const bool steady_idle =
+          session_helper_status_ok_ && !prelogin_ &&
+          !GetEffectiveSessionLockedLocked() && !HasSecureInputUiLocked() &&
+          !secure_input_helper_running_ &&
+          GetTickCount64() >= user_desktop_input_until_tick_;
+      if (steady_idle) {
+        poll_ms = 1000;
+      }
+    }
+    if (WaitForMultipleObjects(2, events, FALSE, poll_ms) == WAIT_OBJECT_0) break;
   }
 }
 
