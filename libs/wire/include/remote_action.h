@@ -41,6 +41,8 @@ enum ControlType {
   virtual_display_scale = 19,
   virtual_display_scale_status = 20,
   touch = 21,
+  gamepad = 22,
+  gamepad_rumble = 23,
 };
 
 enum MouseFlag {
@@ -246,6 +248,22 @@ struct RemoteAction {
     float y = 0.0f;
   };
   std::vector<TouchPoint> touch_points;
+  struct GamepadState {
+    uint8_t index = 0;
+    bool connected = false;
+    uint16_t buttons = 0;
+    uint8_t left_trigger = 0;
+    uint8_t right_trigger = 0;
+    int16_t thumb_lx = 0;
+    int16_t thumb_ly = 0;
+    int16_t thumb_rx = 0;
+    int16_t thumb_ry = 0;
+  } gamepad;
+  struct GamepadRumble {
+    uint8_t index = 0;
+    uint8_t large_motor = 0;
+    uint8_t small_motor = 0;
+  } gamepad_rumble;
 
   std::string to_json() const;
   bool from_json(const std::string& json_string);

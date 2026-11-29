@@ -46,6 +46,9 @@
 namespace crossdesk {
 
 class VideoRenderer;
+#ifdef _WIN32
+class ViGEmGamepadWin;
+#endif
 
 // Shared GUI runtime. It owns subsystem controllers and cross-cutting session
 // state, but no window lifecycle, UI view, or transport callback methods.
@@ -327,6 +330,9 @@ class GuiRuntime : protected gui_detail::GuiState {
 #endif
   }
   std::unique_ptr<VideoRenderer> video_renderer_;
+#ifdef _WIN32
+  std::unique_ptr<ViGEmGamepadWin> gamepad_;
+#endif
 
  private:
   friend class ClipboardController;

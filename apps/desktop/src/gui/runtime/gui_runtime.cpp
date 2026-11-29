@@ -19,6 +19,7 @@
 #include "platform/video_renderer.h"
 #include "rd_log.h"
 #ifdef _WIN32
+#include "platform/windows/input/vigem_gamepad_win.h"
 #include "platform/windows/input/windows_input_injector.h"
 #include "platform/windows/service/autostart_control.h"
 #include "service_host.h"
@@ -46,6 +47,9 @@ GuiRuntime::GuiRuntime()
             const bool keys_released =
                 keyboard_.ReleaseRemotePressedKeys(id, "input_queue_reset");
             const bool mouse_released = devices_.ReleaseRemoteMouseButtons(id);
+#ifdef _WIN32
+            if (gamepad_) gamepad_->ReleaseController(id);
+#endif
             std::lock_guard lock(remote_pointer_input_mutex_);
             last_remote_pointer_input_time_.erase(id);
             return keys_released && mouse_released ? InputOutcome::applied
@@ -65,7 +69,23 @@ GuiRuntime::GuiRuntime()
 #endif
             return devices_.ReleaseRemoteMouseButtons(id, mask)
                        ? InputOutcome::applied : InputOutcome::failed;
-          }) {}
+          }) {
+#ifdef _WIN32
+  gamepad_ = std::make_unique<ViGEmGamepadWin>(
+      [this](const std::string& remote_id, uint8_t index, uint8_t large_motor,
+             uint8_t small_motor) {
+        if (stopping_ || !IsAuthorizedController(remote_id)) return;
+        RemoteAction rumble{};
+        rumble.type = ControlType::gamepad_rumble;
+        rumble.gamepad_rumble = {index, large_motor, small_motor};
+        const auto message = rumble.to_json();
+        if (!message.empty()) {
+          SendControllerData(remote_id, message.data(), message.size(),
+                             control_data_label_.c_str());
+        }
+      });
+#endif
+}
 
 GuiRuntime::~GuiRuntime() {
   {
@@ -75,6 +95,7 @@ GuiRuntime::~GuiRuntime() {
   }
   remote_input_.Stop();
 #if _WIN32
+  if (gamepad_) gamepad_->Shutdown();
   windows_rdp_handoff_allowed_->store(false, std::memory_order_relaxed);
   windows_rdp_handoff_connected_->store(false, std::memory_order_relaxed);
   if (windows_service_worker_) windows_service_worker_->Reset();

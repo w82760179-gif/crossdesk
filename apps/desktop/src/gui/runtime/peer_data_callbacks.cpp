@@ -32,6 +32,7 @@
 
 #if _WIN32
 #include "desktop_transition_policy.h"
+#include "platform/windows/input/vigem_gamepad_win.h"
 #include "interactive_desktop.h"
 #include "service_host.h"
 #include "unattended_config.h"
@@ -619,7 +620,8 @@ InputOutcome GuiRuntime::ApplyRemoteInput(const std::string& remote_id,
   }
 #ifdef _WIN32
   const bool keyboard_input = remote_action.type == ControlType::keyboard ||
-                              remote_action.type == ControlType::keyboard_state;
+                              remote_action.type == ControlType::keyboard_state ||
+                              remote_action.type == ControlType::gamepad;
   if (!keyboard_input && privacy_.Engaged() &&
       !IsWindowsPrivacyDesktopAvailable())
     privacy_.SuspendForDesktop();
@@ -682,6 +684,15 @@ InputOutcome GuiRuntime::ApplyRemoteInput(const std::string& remote_id,
       }
     }
     return InputOutcome::failed;
+  } else if (remote_action.type == ControlType::gamepad) {
+#ifdef _WIN32
+    if (gamepad_ && gamepad_->ApplyState(remote_id, remote_action.gamepad)) {
+      return InputOutcome::applied;
+    }
+    return InputOutcome::failed;
+#else
+    return InputOutcome::ignored;
+#endif
   } else if (remote_action.type == ControlType::keyboard) {
     return keyboard_.ApplyRemoteEvent(remote_id, remote_action);
   } else if (remote_action.type == ControlType::keyboard_state) {

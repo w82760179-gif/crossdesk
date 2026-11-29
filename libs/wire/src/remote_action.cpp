@@ -319,6 +319,26 @@ std::string RemoteAction::ToJson(const RemoteAction& action) {
       object["points"] = std::move(points);
       break;
     }
+    case ControlType::gamepad: {
+      if (action.gamepad.index >= 4) return {};
+      object["gp"] = {{"i", action.gamepad.index},
+                      {"c", action.gamepad.connected},
+                      {"b", action.gamepad.buttons},
+                      {"lt", action.gamepad.left_trigger},
+                      {"rt", action.gamepad.right_trigger},
+                      {"lx", action.gamepad.thumb_lx},
+                      {"ly", action.gamepad.thumb_ly},
+                      {"rx", action.gamepad.thumb_rx},
+                      {"ry", action.gamepad.thumb_ry}};
+      break;
+    }
+    case ControlType::gamepad_rumble: {
+      if (action.gamepad_rumble.index >= 4) return {};
+      object["gr"] = {{"i", action.gamepad_rumble.index},
+                      {"l", action.gamepad_rumble.large_motor},
+                      {"s", action.gamepad_rumble.small_motor}};
+      break;
+    }
     case ControlType::audio_capture:
       object["audio_capture"] = action.a;
       break;
@@ -585,6 +605,48 @@ bool RemoteAction::FromJson(const std::string& json_string,
               {static_cast<uint32_t>(id), static_cast<uint8_t>(phase),
                std::clamp(x, 0.0f, 1.0f), std::clamp(y, 0.0f, 1.0f)});
         }
+        break;
+      }
+      case ControlType::gamepad: {
+        const auto& gp = object.at("gp");
+        if (!gp.is_object()) return false;
+        const auto idx = gp.at("i").get<int64_t>();
+        const bool connected = gp.at("c").get<bool>();
+        const auto buttons = gp.at("b").get<int64_t>();
+        const auto lt = gp.at("lt").get<int64_t>();
+        const auto rt = gp.at("rt").get<int64_t>();
+        const auto lx = gp.at("lx").get<int64_t>();
+        const auto ly = gp.at("ly").get<int64_t>();
+        const auto rx = gp.at("rx").get<int64_t>();
+        const auto ry = gp.at("ry").get<int64_t>();
+        if (idx < 0 || idx >= 4 || buttons < 0 || buttons > 0xFFFF ||
+            lt < 0 || lt > 255 || rt < 0 || rt > 255 ||
+            lx < -32768 || lx > 32767 || ly < -32768 || ly > 32767 ||
+            rx < -32768 || rx > 32767 || ry < -32768 || ry > 32767)
+          return false;
+        output.gamepad = {static_cast<uint8_t>(idx),
+                          connected,
+                          static_cast<uint16_t>(buttons),
+                          static_cast<uint8_t>(lt),
+                          static_cast<uint8_t>(rt),
+                          static_cast<int16_t>(lx),
+                          static_cast<int16_t>(ly),
+                          static_cast<int16_t>(rx),
+                          static_cast<int16_t>(ry)};
+        break;
+      }
+      case ControlType::gamepad_rumble: {
+        const auto& gr = object.at("gr");
+        if (!gr.is_object()) return false;
+        const auto idx = gr.at("i").get<int64_t>();
+        const auto large = gr.at("l").get<int64_t>();
+        const auto small = gr.at("s").get<int64_t>();
+        if (idx < 0 || idx >= 4 || large < 0 || large > 255 ||
+            small < 0 || small > 255)
+          return false;
+        output.gamepad_rumble = {static_cast<uint8_t>(idx),
+                                 static_cast<uint8_t>(large),
+                                 static_cast<uint8_t>(small)};
         break;
       }
       case ControlType::audio_capture:

@@ -461,6 +461,28 @@ extern "C" JNIEXPORT void JNICALL JNI_METHOD(nTouch)(
     MiniRtcSendReliableDataFrame(s->controller, data.data(), data.size(), kControlStream);
   }
 }
+extern "C" JNIEXPORT void JNICALL JNI_METHOD(nGamepad)(
+    JNIEnv*, jclass, jlong handle, jint index, jboolean connected,
+    jint buttons, jint lt, jint rt, jint lx, jint ly, jint rx, jint ry) {
+  auto* s = From(handle);
+  if (!s || !s->controller || s->stopping || index < 0 || index >= 4) return;
+  RemoteAction action{};
+  action.type = gamepad;
+  action.gamepad = {
+      static_cast<uint8_t>(index),
+      connected != JNI_FALSE,
+      static_cast<uint16_t>(buttons & 0xFFFF),
+      static_cast<uint8_t>(std::clamp(static_cast<int>(lt), 0, 255)),
+      static_cast<uint8_t>(std::clamp(static_cast<int>(rt), 0, 255)),
+      static_cast<int16_t>(std::clamp(static_cast<int>(lx), -32768, 32767)),
+      static_cast<int16_t>(std::clamp(static_cast<int>(ly), -32768, 32767)),
+      static_cast<int16_t>(std::clamp(static_cast<int>(rx), -32768, 32767)),
+      static_cast<int16_t>(std::clamp(static_cast<int>(ry), -32768, 32767))};
+  const auto data = action.to_json();
+  if (!data.empty()) {
+    MiniRtcSendReliableDataFrame(s->controller, data.data(), data.size(), kControlStream);
+  }
+}
 extern "C" JNIEXPORT void JNICALL JNI_METHOD(nKey)(JNIEnv*, jclass, jlong handle, jint key, jboolean down) {
   auto* s = From(handle); if (!s) return;
   RemoteAction action{}; action.type = keyboard;

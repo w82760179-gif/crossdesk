@@ -74,6 +74,7 @@ public final class MainActivity extends Activity implements NativeSession.Listen
     private RemoteVideoView video;
     private RemoteOrientation remoteOrientation;
     private SessionControls controls;
+    private RemoteGamepadInput gamepadInput;
     private Dialog passwordDialog, progressDialog, privacyDialog;
     private AlertDialog connectionDialog;
     private String pendingConnectionMessage="";
@@ -407,6 +408,7 @@ public final class MainActivity extends Activity implements NativeSession.Listen
             public void disconnect(){end("");}public void display(){selectDisplay();}public void clipboard(){MainActivity.this.clipboard();}
             public void sendFile(){chooseFile();}public void saveFile(){saveReceivedFile();}public void secureAttention(){MainActivity.this.secureAttention();}
             public void togglePrivacy(){if(ready&&session!=null)session.togglePrivacy();}
+            public void showDesktop(){if(ready&&session!=null)session.chord(68,new int[]{91});}
             public void fillScreen(boolean fill){preferences.edit().putBoolean("fillScreen",fill).apply();if(video!=null)video.setFillScreen(fill);if(controls!=null)controls.setFillScreen(fill);}
             public void captureMouse(boolean cap){preferences.edit().putBoolean("captureMouse",cap).apply();if(video!=null)video.setCaptureMouse(cap);if(controls!=null)controls.setCaptureMouse(cap);}
             public void tabletTouch(boolean enabled){preferences.edit().putBoolean("tabletTouch",enabled).apply();if(video!=null)video.setTabletTouch(enabled);if(controls!=null)controls.setTabletTouch(enabled);}
@@ -428,6 +430,12 @@ public final class MainActivity extends Activity implements NativeSession.Listen
             if(!pictureInPictureUi&&!isInPictureInPictureMode())updatePictureInPicture();
         });
         pictureInPicture.connected();updatePictureInPicture();
+        if(gamepadInput==null){
+            gamepadInput=new RemoteGamepadInput(this,(idx,conn,btns,lt,rt,lx,ly,rx,ry,coal)->{
+                if(ready&&session!=null)session.gamepad(idx,conn,btns,lt,rt,lx,ly,rx,ry,coal);
+            });
+        }
+        gamepadInput.setActive(true);
     }
     private void end(String reason){
         dismissPrivacyUnlockDialog();
@@ -435,6 +443,7 @@ public final class MainActivity extends Activity implements NativeSession.Listen
         if(backgroundSession!=null){BackgroundSession retained=backgroundSession;backgroundSession=null;retained.detach(this);retained.finish(reason);}
         boolean closeWindow=isInPictureInPictureMode();
         pictureInPicture.disconnect();updatePictureInPicture();
+        if(gamepadInput!=null)gamepadInput.setActive(false);
         if(controls!=null)controls.cancelMouseInput();if(video!=null)video.releaseMouse();
         mainHandler.removeCallbacks(documentTimeout);documentSession=null;documentToSave=null;receivedFile=null;remoteServiceAvailable=false;displayScalingAvailable=false;
         finishVirtualScaleRequest();
@@ -819,6 +828,13 @@ public final class MainActivity extends Activity implements NativeSession.Listen
             if(video!=null)video.hostCursor(message.optJSONObject("cursor_state"));
             return;
         }
+        if(message.optInt("type",-1)==23){
+            JSONObject gr=message.optJSONObject("gr");
+            if(gr!=null&&gamepadInput!=null){
+                gamepadInput.applyRumble(gr.optInt("i",0),gr.optInt("l",0),gr.optInt("s",0));
+            }
+            return;
+        }
         if(message.optInt("type",-1)==3||message.optInt("type",-1)==16){
             RemoteDisplayResolutions.Request confirmed=displayResolutions.receive(message);
             if(confirmed!=null&&session!=null)session.rememberDisplayResolution(confirmed.displayKey,confirmed.mode);
@@ -911,8 +927,13 @@ public final class MainActivity extends Activity implements NativeSession.Listen
     @Override public void videoSize(int width,int height){videoWidth=width;videoHeight=height;if(video!=null)video.videoSize(width,height);if(controls!=null)controls.videoSize(width,height);pictureInPicture.videoSize(width,height);updatePictureInPicture();}
     @Override public void clipboard(String value){remoteClipboard=value;}
     @Override public void statistics(RemoteNetworkStatistics.Snapshot value){if(controls!=null)controls.statistics(value);if(value.fps>0)capturePreviewIfNeeded();}
+    @Override public boolean dispatchGenericMotionEvent(MotionEvent event){
+        if(ready&&session!=null&&!pictureInPictureUi&&hasWindowFocus()&&gamepadInput!=null&&gamepadInput.onGenericMotionEvent(event))return true;
+        return super.dispatchGenericMotionEvent(event);
+    }
     @Override public boolean dispatchKeyEvent(KeyEvent event){
         if (privacyUnlockDialog != null) return super.dispatchKeyEvent(event);
+        if(ready&&session!=null&&!pictureInPictureUi&&hasWindowFocus()&&gamepadInput!=null&&gamepadInput.onKeyEvent(event))return true;
         int code=KeyMap.windowsCode(event.getKeyCode());View focus=getCurrentFocus();
         boolean remoteEditor=focus instanceof RemoteKeyboardInput;
         boolean desktopKey=event.isCtrlPressed()||event.isAltPressed()||event.isMetaPressed()||pressed.contains(code)
@@ -930,7 +951,7 @@ public final class MainActivity extends Activity implements NativeSession.Listen
     private void releaseKeys(){if(session!=null)for(int code:pressed)session.key(code,false);pressed.clear();}
     private void navigateBack(){if(backAction==null)return;navigatingBack=true;try{backAction.run();}finally{navigatingBack=false;}}
     private void back(){if(controls!=null&&controls.closeKeyboard())return;pageHost.finish();if(session!=null)end("");else if(backAction!=null)navigateBack();else finish();}
-    @Override public void onWindowFocusChanged(boolean focus){super.onWindowFocusChanged(focus);if(!focus){releaseKeys();if(video!=null)video.releasePointerCaptureSafe();}else applySystemBars(page.equals("session"));}
+    @Override public void onWindowFocusChanged(boolean focus){super.onWindowFocusChanged(focus);if(!focus){releaseKeys();if(gamepadInput!=null)gamepadInput.resetNeutral();if(video!=null)video.releasePointerCaptureSafe();}else applySystemBars(page.equals("session"));}
     // API 26–32 use this callback; API 33+ registers OnBackInvokedCallback in onCreate.
     @SuppressWarnings("deprecation")
     @android.annotation.SuppressLint("GestureBackNavigation") @Override public void onBackPressed(){back();}
@@ -1060,7 +1081,7 @@ public final class MainActivity extends Activity implements NativeSession.Listen
             resetRemoteVersionCheck();
         }else if(documentSession==null||documentSession!=session||isFinishing()){if(session!=null)end(isFinishing()?"":L10n.tr("远程窗口已关闭，或后台保活未能启动，会话已结束"));stopSignaling();}
         super.onStop();}
-    @Override protected void onDestroy(){dismissPrivacyUnlockDialog();mainHandler.removeCallbacks(documentTimeout);documentSession=null;documentToSave=null;appUpdates.setEnabled(false);pageHost.finish();resetRemoteVersionCheck();cancelVideoSettingsTimeout();cancelDisplayResolutionTimeout();cancelVirtualScaleAutoRetry();previews.removeListener(previewChanged);if(privacyDialog!=null)privacyDialog.dismiss();if(previewDialog!=null)previewDialog.dismiss();announcementInbox.close();if(passwordDialog!=null)passwordDialog.dismiss();if(progressDialog!=null)progressDialog.dismiss();
+    @Override protected void onDestroy(){if(gamepadInput!=null)gamepadInput.detach();dismissPrivacyUnlockDialog();mainHandler.removeCallbacks(documentTimeout);documentSession=null;documentToSave=null;appUpdates.setEnabled(false);pageHost.finish();resetRemoteVersionCheck();cancelVideoSettingsTimeout();cancelDisplayResolutionTimeout();cancelVirtualScaleAutoRetry();previews.removeListener(previewChanged);if(privacyDialog!=null)privacyDialog.dismiss();if(previewDialog!=null)previewDialog.dismiss();announcementInbox.close();if(passwordDialog!=null)passwordDialog.dismiss();if(progressDialog!=null)progressDialog.dismiss();
         finishVirtualScaleRequest();
         if(connectionDialog!=null)connectionDialog.dismiss();
         boolean retained=!isFinishing()&&backgroundSession!=null&&!backgroundSession.ended&&RemoteSessionService.current()==backgroundSession;

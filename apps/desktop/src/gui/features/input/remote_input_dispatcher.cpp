@@ -21,6 +21,7 @@ RemoteInputDispatcher::~RemoteInputDispatcher() { Stop(); }
 bool RemoteInputDispatcher::Accepts(const RemoteAction& action) {
   return action.type == ControlType::mouse ||
          action.type == ControlType::touch ||
+         action.type == ControlType::gamepad ||
          action.type == ControlType::keyboard ||
          action.type == ControlType::keyboard_state ||
          action.type == ControlType::text_input ||
@@ -45,12 +46,21 @@ RemoteInputDispatcher::Result RemoteInputDispatcher::Push(
   if (!Accepts(action)) return Result::rejected;
   std::lock_guard lock(mutex_);
   if (stopping_ || !connected_.count(id)) return Result::rejected;
-  if (!completion && IsMove(action) && !pending_.empty()) {
+  if (!completion && !pending_.empty()) {
     auto& last = pending_.back();
-    if (!last.completion && last.id == id && last.IsInput() && IsMove(*last.action)) {
-      last.action = action;
-      last.queued_at = Clock::now();
-      return Result::coalesced;
+    if (!last.completion && last.id == id && last.IsInput()) {
+      const bool coalesce_mouse = IsMove(action) && IsMove(*last.action);
+      const bool coalesce_gamepad =
+          action.type == ControlType::gamepad &&
+          last.action->type == ControlType::gamepad &&
+          action.gamepad.index == last.action->gamepad.index &&
+          action.gamepad.connected == last.action->gamepad.connected &&
+          action.gamepad.buttons == last.action->gamepad.buttons;
+      if (coalesce_mouse || coalesce_gamepad) {
+        last.action = action;
+        last.queued_at = Clock::now();
+        return Result::coalesced;
+      }
     }
   }
   if (pending_counts_[id] >= kMaxPendingPerController) {

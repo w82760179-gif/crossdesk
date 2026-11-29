@@ -172,7 +172,8 @@ final class NativeSession implements AutoCloseable {
     }
     private final OrderedPointerQueue inputQueue = new OrderedPointerQueue(RTC,
         (x, y) -> { if (!closed && connected) nPointer(handle, x, y, 0, 0); },
-        (ids, phases, xs, ys, count) -> { if (!closed && connected) nTouch(handle, ids, phases, xs, ys, count); });
+        (ids, phases, xs, ys, count) -> { if (!closed && connected) nTouch(handle, ids, phases, xs, ys, count); },
+        (idx, conn, btns, lt, rt, lx, ly, rx, ry) -> { if (!closed && connected) nGamepad(handle, idx, conn, btns, lt, rt, lx, ly, rx, ry); });
     private void execute(Runnable task) {
         inputQueue.execute(() -> { if (!closed) task.run(); });
     }
@@ -325,6 +326,12 @@ final class NativeSession implements AutoCloseable {
         if (pureMove) inputQueue.touchMove(cIds, cPhases, cXs, cYs, count);
         else execute(() -> { if (connected) nTouch(handle, cIds, cPhases, cXs, cYs, count); });
     }
+    void gamepad(int index, boolean isConnected, int buttons, int lt, int rt,
+                 int lx, int ly, int rx, int ry, boolean coalesce) {
+        if (closed || !connected || index < 0 || index >= 4) return;
+        if (coalesce) inputQueue.gamepadAnalog(index, isConnected, buttons, lt, rt, lx, ly, rx, ry);
+        else execute(() -> { if (connected) nGamepad(handle, index, isConnected, buttons, lt, rt, lx, ly, rx, ry); });
+    }
     void key(int code, boolean down) { execute(() -> { if (connected) nKey(handle, code, down); }); }
     void chord(int code,int[] modifiers) {
         if(closed||!connected)return;
@@ -422,6 +429,7 @@ final class NativeSession implements AutoCloseable {
     private static native void nReady(long handle,byte[] displayResolutions);
     private static native void nPointer(long handle, float x, float y, int flag, int wheel);
     private static native void nTouch(long handle, int[] ids, int[] phases, float[] xs, float[] ys, int count);
+    private static native void nGamepad(long handle, int index, boolean connected, int buttons, int lt, int rt, int lx, int ly, int rx, int ry);
     private static native void nKey(long handle, int code, boolean down);
     private static native void nText(long handle,byte[] text);
     private static native void nControl(long handle, int type, int value);

@@ -305,5 +305,33 @@ int main() {
                    crossdesk::ResolveDisplayStreamId("invalid", 3, 1) ==
                        "Display2",
                "display stream fallback changed");
+
+  crossdesk::RemoteAction gp{};
+  gp.type = crossdesk::ControlType::gamepad;
+  gp.gamepad = {0, true, 0x1010, 128, 255, -12345, 23456, 32767, -32768};
+  crossdesk::RemoteAction gp_decoded{};
+  const auto gp_json = gp.to_json();
+  ok &= Expect(!gp_json.empty() && gp_decoded.from_json(gp_json) &&
+                   gp_decoded.type == crossdesk::ControlType::gamepad &&
+                   gp_decoded.gamepad.connected &&
+                   gp_decoded.gamepad.buttons == 0x1010 &&
+                   gp_decoded.gamepad.left_trigger == 128 &&
+                   gp_decoded.gamepad.right_trigger == 255 &&
+                   gp_decoded.gamepad.thumb_lx == -12345 &&
+                   gp_decoded.gamepad.thumb_ly == 23456 &&
+                   gp_decoded.gamepad.thumb_rx == 32767 &&
+                   gp_decoded.gamepad.thumb_ry == -32768,
+               "gamepad state round trip failed");
+
+  crossdesk::RemoteAction gr{};
+  gr.type = crossdesk::ControlType::gamepad_rumble;
+  gr.gamepad_rumble = {0, 200, 95};
+  crossdesk::RemoteAction gr_decoded{};
+  const auto gr_json = gr.to_json();
+  ok &= Expect(!gr_json.empty() && gr_decoded.from_json(gr_json) &&
+                   gr_decoded.type == crossdesk::ControlType::gamepad_rumble &&
+                   gr_decoded.gamepad_rumble.large_motor == 200 &&
+                   gr_decoded.gamepad_rumble.small_motor == 95,
+               "gamepad rumble round trip failed");
   return ok ? 0 : 1;
 }
