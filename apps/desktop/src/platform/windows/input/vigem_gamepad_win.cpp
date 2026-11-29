@@ -304,7 +304,8 @@ void ViGEmGamepadWin::StartRumbleLoop(VirtualPad* pad) {
       }
       if (pad->stop.load(std::memory_order_acquire)) break;
       if (!ok) {
-        if (err == ERROR_OPERATION_ABORTED || err == ERROR_DEVICE_DOES_NOT_EXIST ||
+        if (err == ERROR_OPERATION_ABORTED || err == ERROR_DEV_NOT_EXIST ||
+            err == ERROR_DEVICE_NOT_CONNECTED ||
             err == ERROR_INVALID_HANDLE) {
           break;
         }
