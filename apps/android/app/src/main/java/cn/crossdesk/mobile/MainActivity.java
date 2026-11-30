@@ -787,7 +787,9 @@ public final class MainActivity extends Activity implements NativeSession.Listen
         if (modeKey.equals(lastAutoScaledMode)) return;
         int saved = session.rememberedVirtualScale(display.current.width, display.current.height);
         lastAutoScaledMode = modeKey;
-        int target = (saved >= 100 && saved <= 500) ? saved : 125;
+        // When no per-resolution scale was saved on Android, query (0) so
+        // the host's remembered or resolution-recommended DPI takes effect.
+        int target = (saved >= 100 && saved <= 500) ? saved : 0;
         requestVirtualDisplayScale(target, true);
     }
 

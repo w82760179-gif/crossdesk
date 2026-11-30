@@ -60,7 +60,7 @@ using Json = nlohmann::json;
 
 constexpr DWORD kSessionHelperStatePollMs = 1000;
 constexpr DWORD kSessionHelperIdlePollMs = 2500;
-constexpr ULONGLONG kSessionHelperIdleProcessScanMs = 3000;
+constexpr ULONGLONG kSessionHelperIdleProcessScanMs = 15000;
 constexpr ULONGLONG kCaptureOwnerLeaseMs = 4000;
 
 std::atomic<HANDLE> g_session_helper_desktop_switch_event{nullptr};
@@ -416,7 +416,8 @@ void UpdateHelperState(HelperState* helper_state,
 
   const bool need_process_scan =
       force_process_scan || !lock_state_known || session_locked ||
-      secure_desktop_active || last_process_scan_tick == 0 ||
+      secure_desktop_active || cached_lock_app || cached_logon_ui ||
+      cached_consent_ui || last_process_scan_tick == 0 ||
       (sample_started - last_process_scan_tick) >=
           kSessionHelperIdleProcessScanMs;
 

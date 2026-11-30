@@ -7,7 +7,9 @@
 #include "rd_log.h"
 
 #ifdef _WIN32
+#include <filesystem>
 #include "interactive_desktop.h"
+#include "platform/windows/screen_capturer/display_dpi_preferences.h"
 #include "platform/windows/screen_capturer/display_resolution_win.h"
 #include "platform/windows/screen_capturer/single_display_win.h"
 #elif defined(__APPLE__)
@@ -23,11 +25,61 @@ namespace {
 std::mutex native_display_resolution_mutex;
 #ifdef _WIN32
 WindowsSingleDisplayGuard windows_single_display_guard;
+DisplayDpiPreferences windows_dpi_preferences;
+std::string last_applied_virtual_dpi_key;
+int last_known_virtual_dpi_percent = 0;
 struct VirtualStartupRetry {
   uint64_t deadline = 0;
   uint64_t next_attempt = 0;
 };
 std::unordered_map<std::string, VirtualStartupRetry> virtual_startup_retries;
+
+void ResetVirtualDpiTracking() {
+  last_applied_virtual_dpi_key.clear();
+  last_known_virtual_dpi_percent = 0;
+}
+
+void ApplyAutoVirtualDpiIfNeeded(const std::string& cache_path,
+                                 const std::string& controller_id) {
+  if (controller_id.empty() ||
+      windows_single_display_guard.capture_display().empty()) {
+    return;
+  }
+  int width = 0, height = 0;
+  if (!windows_single_display_guard.ActiveVirtualResolution(&width, &height)) {
+    return;
+  }
+  const std::string key =
+      controller_id + "|" + DisplayDpiPreferences::ModeKey(width, height);
+  if (key == last_applied_virtual_dpi_key) return;
+  if (!cache_path.empty()) {
+    windows_dpi_preferences.Load(std::filesystem::path(cache_path) /
+                                 "display_dpi_preferences.json");
+  }
+  const auto current = windows_single_display_guard.DisplayScale(0);
+  if (!current.accepted || current.options.empty()) return;
+  last_applied_virtual_dpi_key = key;
+  last_known_virtual_dpi_percent = current.percent;
+  if (!windows_dpi_preferences.auto_dpi_enabled()) return;
+  const auto remembered =
+      windows_dpi_preferences.Lookup(controller_id, width, height);
+  const int target = remembered.value_or(
+      DisplayDpiPreferences::RecommendDpi(width, height, current.options));
+  if (target <= 0 || target == current.percent) {
+    LOG_INFO("Tablet display: DPI already {}% for controller={} mode={}x{} ({})",
+             current.percent, controller_id, width, height,
+             remembered ? "remembered" : "recommended");
+    return;
+  }
+  const auto applied = windows_single_display_guard.DisplayScale(target);
+  if (applied.accepted) {
+    windows_single_display_guard.NoteModeTransition();
+    last_known_virtual_dpi_percent = applied.percent;
+  }
+  LOG_INFO("Tablet display: auto DPI controller={} mode={}x{} target={}% actual={}% accepted={} source={}",
+           controller_id, width, height, target, applied.percent,
+           applied.accepted, remembered ? "remembered" : "recommended");
+}
 
 std::vector<DisplayInfo> EffectiveWindowsDisplayList(
     const std::vector<DisplayInfo> &list,
@@ -205,6 +257,7 @@ void GuiRuntime::RestoreHostDisplayResolutions(bool force) {
   if (windows_single_display_guard.Tracked()) {
     if (windows_single_display_guard.Restore(force ? 5000 : 0)) {
       windows_single_display_guard.ClearPreferredMode();
+      ResetVirtualDpiTracking();
       devices_.SetWindowsSessionDisplay({});
       LOG_INFO("Restored original multi-display topology after remote control");
     } else if (disconnected || force) {
@@ -248,6 +301,19 @@ void GuiRuntime::HandleVirtualDisplayScale() {
         auto result = windows_single_display_guard.DisplayScale(command.request.percent);
         if (command.request.percent != 0 && result.accepted) {
           windows_single_display_guard.NoteModeTransition();
+          int width = 0, height = 0;
+          if (windows_single_display_guard.ActiveVirtualResolution(&width, &height)) {
+            if (!cache_path_.empty()) {
+              windows_dpi_preferences.Load(std::filesystem::path(cache_path_) /
+                                           "display_dpi_preferences.json");
+            }
+            windows_dpi_preferences.Remember(command.remote_id, width, height,
+                                             result.percent);
+            last_applied_virtual_dpi_key =
+                command.remote_id + "|" +
+                DisplayDpiPreferences::ModeKey(width, height);
+            last_known_virtual_dpi_percent = result.percent;
+          }
         }
         response.percent = result.percent;
         response.accepted = result.accepted;
@@ -280,7 +346,10 @@ bool GuiRuntime::HandleDisplayResolutionChanges() {
       RestoreHostDisplayResolutions(true);
     return true;
   }
-  if (peers.empty()) service_tablet_driver_.reset();
+  if (peers.empty()) {
+    service_tablet_driver_.reset();
+    ResetVirtualDpiTracking();
+  }
   if (unattended_host_ && !peers.empty() && !service_tablet_driver_)
     service_tablet_driver_ = WindowsSingleDisplayGuard::DriverPresent();
   const bool tablet = !unattended_host_ || service_tablet_driver_.value_or(false);
@@ -429,6 +498,12 @@ bool GuiRuntime::HandleDisplayResolutionChanges() {
         LOG_INFO("Applied remembered display resolution {}x{} on {}",
                  preference.resolution.width, preference.resolution.height,
                  display->display_key);
+#ifdef _WIN32
+        if (use_virtual_match && IsCurrentSessionUserDesktopActive()) {
+          std::lock_guard lock(native_display_resolution_mutex);
+          ApplyAutoVirtualDpiIfNeeded(cache_path_, id);
+        }
+#endif
         last_display_resolutions_.clear();
         next_display_resolution_poll_ = 0;
       }
@@ -469,6 +544,12 @@ bool GuiRuntime::HandleDisplayResolutionChanges() {
     reply.resolution_change = command.change;
     reply.resolution_change.accepted =
         ApplyHostDisplayResolution(command.change);
+#ifdef _WIN32
+    if (reply.resolution_change.accepted && IsCurrentSessionUserDesktopActive()) {
+      std::lock_guard lock(native_display_resolution_mutex);
+      ApplyAutoVirtualDpiIfNeeded(cache_path_, command.remote_id);
+    }
+#endif
     reply.display_resolutions = QueryHostDisplayResolutions();
     const auto message = reply.to_json();
     SendControllerData(command.remote_id, message.data(), message.size(),
@@ -485,6 +566,39 @@ bool GuiRuntime::HandleDisplayResolutionChanges() {
   const auto controllers = ConnectedControllers();
   if (controllers.empty())
     return true;
+#ifdef _WIN32
+  if (controllers.size() == 1 && IsCurrentSessionUserDesktopActive() &&
+      DisplayResolutionsReadyForCapture(controllers.front())) {
+    std::lock_guard lock(native_display_resolution_mutex);
+    if (!windows_single_display_guard.capture_display().empty()) {
+      ApplyAutoVirtualDpiIfNeeded(cache_path_, controllers.front());
+      // Learn manual DPI changes made inside Windows Display Settings.
+      int width = 0, height = 0;
+      if (windows_single_display_guard.ActiveVirtualResolution(&width, &height)) {
+        const std::string key =
+            controllers.front() + "|" +
+            DisplayDpiPreferences::ModeKey(width, height);
+        if (key == last_applied_virtual_dpi_key &&
+            last_known_virtual_dpi_percent >= 100) {
+          const auto observed = windows_single_display_guard.DisplayScale(0);
+          if (observed.accepted && observed.percent >= 100 &&
+              observed.percent != last_known_virtual_dpi_percent) {
+            if (!cache_path_.empty()) {
+              windows_dpi_preferences.Load(std::filesystem::path(cache_path_) /
+                                           "display_dpi_preferences.json");
+            }
+            if (windows_dpi_preferences.Remember(controllers.front(), width,
+                                                 height, observed.percent)) {
+              LOG_INFO("Tablet display: learned manual Windows DPI {}% for controller={} mode={}x{}",
+                       observed.percent, controllers.front(), width, height);
+            }
+            last_known_virtual_dpi_percent = observed.percent;
+          }
+        }
+      }
+    }
+  }
+#endif
   auto current = QueryHostDisplayResolutions();
   if (current == last_display_resolutions_)
     return true;

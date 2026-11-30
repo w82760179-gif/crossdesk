@@ -1522,21 +1522,32 @@ void GuiApplication::InitializeUi() {
   SyncMainWindow();
 }
 
+namespace {
+bool IsSlintWindowVisiblyShown(const slint::Window& window) {
+#if _WIN32
+  // Query Win32 directly so Slint/winit visibility state cannot stay stale
+  // after HideWindow/SW_HIDE and pin the GUI tick loop at 60 Hz in the tray.
+  if (const HWND hwnd = window.win32_hwnd()) {
+    return IsWindowVisible(hwnd) != FALSE && IsIconic(hwnd) == FALSE;
+  }
+#endif
+  return window.is_visible() && !window.is_minimized();
+}
+}  // namespace
+
 bool GuiApplication::IsTrayIdle() {
   if (exit_ || !ui_) return false;
-  if (ui_->main->window().is_visible() &&
-      !ui_->main->window().is_minimized()) {
+  if (IsSlintWindowVisiblyShown(ui_->main->window())) {
     return false;
   }
-  if (ui_->wall->window().is_visible() &&
-      !ui_->wall->window().is_minimized()) {
+  if (IsSlintWindowVisiblyShown(ui_->wall->window())) {
     return false;
   }
-  if (ui_->stream && (*ui_->stream)->window().is_visible()) return false;
-  if (ui_->server && (*ui_->server)->window().is_visible()) return false;
-  if (ui_->server_bar && (*ui_->server_bar)->window().is_visible()) return false;
+  if (ui_->stream && IsSlintWindowVisiblyShown((*ui_->stream)->window())) return false;
+  if (ui_->server && IsSlintWindowVisiblyShown((*ui_->server)->window())) return false;
+  if (ui_->server_bar && IsSlintWindowVisiblyShown((*ui_->server_bar)->window())) return false;
   if (ui_->clipboard_notification &&
-      (*ui_->clipboard_notification)->window().is_visible()) {
+      IsSlintWindowVisiblyShown((*ui_->clipboard_notification)->window())) {
     return false;
   }
   if (!ui_->file_browsers.empty() || !ui_->transfer_notifications.empty()) {
@@ -1547,6 +1558,27 @@ bool GuiApplication::IsTrayIdle() {
   return true;
 }
 
+int GuiApplication::DesiredTickIntervalMs() {
+  if (IsTrayIdle()) {
+    return 500;
+  }
+  if (!ui_) {
+    return 16;
+  }
+  if (HasActiveSession() ||
+      ui_->main_drag.active || ui_->gallery_drag.active ||
+      ui_->file_dialog_open || lan_connecting_ || password_change_pending_ ||
+      !ui_->file_browsers.empty() || !ui_->transfer_notifications.empty() ||
+      video_frame_dirty_.load(std::memory_order_acquire) ||
+      IsSlintWindowVisiblyShown(ui_->wall->window()) ||
+      (ui_->stream && IsSlintWindowVisiblyShown((*ui_->stream)->window())) ||
+      (ui_->server && IsSlintWindowVisiblyShown((*ui_->server)->window())) ||
+      (ui_->server_bar && IsSlintWindowVisiblyShown((*ui_->server_bar)->window()))) {
+    return 16;
+  }
+  return 100;
+}
+
 void GuiApplication::ShowMainWindow(const std::string& activation_token) {
 #if !defined(__linux__) || defined(__OHOS__)
   (void)activation_token;
@@ -1554,9 +1586,9 @@ void GuiApplication::ShowMainWindow(const std::string& activation_token) {
   if (!ui_) {
     return;
   }
-  if (tick_idle_) {
-    tick_idle_ = false;
-    ui_->timer.start(slint::TimerMode::Repeated, 16ms, [this] { Tick(); });
+  if (tick_interval_ms_ > 100) {
+    tick_interval_ms_ = 100;
+    ui_->timer.start(slint::TimerMode::Repeated, 100ms, [this] { Tick(); });
   }
   ui_->main->show();
   ui_->main->window().set_minimized(false);
@@ -2656,13 +2688,17 @@ void GuiApplication::Tick() {
   TickLan();
   TickControllerTrust();
   const bool tray_idle = IsTrayIdle();
-  if (tray_idle != tick_idle_) {
-    tick_idle_ = tray_idle;
-    ui_->timer.start(slint::TimerMode::Repeated, tray_idle ? 250ms : 16ms,
+  const int desired_tick_ms = DesiredTickIntervalMs();
+  if (desired_tick_ms != tick_interval_ms_) {
+    tick_interval_ms_ = desired_tick_ms;
+    ui_->timer.start(slint::TimerMode::Repeated,
+                     std::chrono::milliseconds(tick_interval_ms_),
                      [this] { Tick(); });
-    if (!tray_idle) {
-      ScheduleNextVideoFrame();
-    }
+  }
+  if (!video_timer_running_ &&
+      (video_frame_dirty_.load(std::memory_order_acquire) ||
+       (ui_->stream && IsSlintWindowVisiblyShown((*ui_->stream)->window())))) {
+    ScheduleNextVideoFrame();
   }
   if (!tray_idle && LanAvailable()) {
     const auto address = lan_->identity().settings().value("address", "");
@@ -2945,11 +2981,25 @@ void GuiApplication::PollUpdateCheck() {
                             : localization::update_install_failed_manual[language]) +
                "\n" + updater_->error();
     }
-    for (const auto& main : {ui_->main, ui_->wall}) {
-      main->set_update_install_available(can_install);
-      main->set_update_install_busy(updater_->busy());
-      main->set_update_install_failed(failed);
-      main->set_update_install_status(UiText(status));
+    static bool last_update_props_init = false;
+    static bool last_can_install = false;
+    static bool last_busy = false;
+    static bool last_failed = false;
+    static std::string last_status;
+    const bool busy = updater_->busy();
+    if (!last_update_props_init || can_install != last_can_install ||
+        busy != last_busy || failed != last_failed || status != last_status) {
+      last_update_props_init = true;
+      last_can_install = can_install;
+      last_busy = busy;
+      last_failed = failed;
+      last_status = status;
+      for (const auto& main : {ui_->main, ui_->wall}) {
+        main->set_update_install_available(can_install);
+        main->set_update_install_busy(busy);
+        main->set_update_install_failed(failed);
+        main->set_update_install_status(UiText(status));
+      }
     }
   }
 #endif
@@ -4542,19 +4592,20 @@ void GuiApplication::ScheduleNextVideoFrame() {
   // timer can replace uniformly arriving frames at the timer phase boundary.
   if (ui_->video_scheduler.IsRunning()) {
     ui_->video_timer.stop();
+    video_timer_running_ = false;
     return;
   }
 #endif
   const bool stream_visible =
-      ui_->stream && (*ui_->stream)->window().is_visible() &&
-      !(*ui_->stream)->window().is_minimized();
+      ui_->stream && IsSlintWindowVisiblyShown((*ui_->stream)->window());
   if (IsTrayIdle() ||
       (!stream_visible && !video_frame_dirty_.load(std::memory_order_acquire))) {
     next_video_frame_time_ = {};
-    ui_->video_timer.start(slint::TimerMode::SingleShot, 250ms,
-                           [this] { ScheduleNextVideoFrame(); });
+    ui_->video_timer.stop();
+    video_timer_running_ = false;
     return;
   }
+  video_timer_running_ = true;
 
   constexpr auto frame_interval = std::chrono::nanoseconds(1'000'000'000 / 60);
   const auto now = std::chrono::steady_clock::now();
@@ -7493,6 +7544,7 @@ void GuiApplication::Cleanup() {
   ui_->timer.stop();
   ui_->server_file_dialog_timer.stop();
   ui_->video_timer.stop();
+  video_timer_running_ = false;
 #if _WIN32 && CROSSDESK_PORTABLE
   JoinPortableWindowsServiceInstallThread();
 #endif

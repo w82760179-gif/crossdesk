@@ -56,6 +56,23 @@ class WindowsSingleDisplayGuard {
     std::vector<int> options;
   };
 
+  bool ActiveVirtualResolution(int* width, int* height) const {
+    if (!width || !height || capture_display_.empty()) return false;
+    const auto source = ActiveVirtualSource();
+    if (!source) return false;
+    const auto name = SourceName(*source);
+    if (name.empty() || GetDisplayLabel(name) != capture_display_) return false;
+    DEVMODEW mode{};
+    mode.dmSize = sizeof(mode);
+    if (!EnumDisplaySettingsW(name.c_str(), ENUM_CURRENT_SETTINGS, &mode) ||
+        mode.dmPelsWidth == 0 || mode.dmPelsHeight == 0) {
+      return false;
+    }
+    *width = static_cast<int>(mode.dmPelsWidth);
+    *height = static_cast<int>(mode.dmPelsHeight);
+    return true;
+  }
+
   Scale DisplayScale(int requested) const {
     if (capture_display_.empty()) return {};
     const auto source = ActiveVirtualSource();
@@ -147,6 +164,7 @@ class WindowsSingleDisplayGuard {
     if (!active.Read(QDC_ONLY_ACTIVE_PATHS) || !database.Read(QDC_DATABASE_CURRENT) ||
         std::all_of(active.paths.begin(), active.paths.end(), IsMttVdd) ||
         !active.Validate() || !database.Validate()) return 1;
+    const auto saved_physical_dpis = SnapshotPhysicalDpis(active.paths);
     if (WaitForMultipleObjects(2, signals, FALSE, 0) != WAIT_TIMEOUT) return 0;
     const bool applied = ApplyVirtualTopology(preferred_width, preferred_height);
     if (!applied && active.Matches(QDC_ONLY_ACTIVE_PATHS) && database.Matches(QDC_DATABASE_CURRENT))
@@ -168,6 +186,7 @@ class WindowsSingleDisplayGuard {
           (active.Matches(QDC_ONLY_ACTIVE_PATHS) || active.Apply(false))) {
         Sleep(350);
         if (active.Matches(QDC_ONLY_ACTIVE_PATHS) && database.Matches(QDC_DATABASE_CURRENT)) {
+          RestorePhysicalDpis(saved_physical_dpis);
           LOG_INFO("Tablet display: original active and saved layouts restored");
           return 0;
         }
@@ -184,6 +203,7 @@ class WindowsSingleDisplayGuard {
         if (available.Read(QDC_ONLY_ACTIVE_PATHS) &&
             KeepPhysicalPaths(available.paths, available.modes) &&
             available.Apply(false) && available.Matches(QDC_ONLY_ACTIVE_PATHS)) {
+          RestorePhysicalDpis(saved_physical_dpis);
           LOG_WARN("Tablet display: restored available physical outputs after monitor hotplug (preserved saved DB)");
           return 0;
         }
@@ -263,6 +283,60 @@ class WindowsSingleDisplayGuard {
         dpi.maximum - dpi.minimum >= count ||
         dpi.current < dpi.minimum || dpi.current > dpi.maximum) return std::nullopt;
     return dpi;
+  }
+  struct PhysicalDpiSnapshot {
+    std::wstring source_name;
+    LONG relative_scale = 0;
+    int percent = 0;
+  };
+  static std::vector<PhysicalDpiSnapshot> SnapshotPhysicalDpis(
+      const std::vector<DISPLAYCONFIG_PATH_INFO>& paths) {
+    std::vector<PhysicalDpiSnapshot> result;
+    for (const auto& path : paths) {
+      if (IsMttVdd(path)) continue;
+      const auto name = SourceName(path);
+      if (name.empty()) continue;
+      const auto dpi = ReadScale(path.sourceInfo);
+      if (!dpi) continue;
+      result.push_back(
+          {name, dpi->current, kScales[dpi->current - dpi->minimum]});
+    }
+    return result;
+  }
+  static void RestorePhysicalDpis(
+      const std::vector<PhysicalDpiSnapshot>& snapshots) {
+    if (snapshots.empty()) return;
+    std::vector<DISPLAYCONFIG_PATH_INFO> paths;
+    std::vector<DISPLAYCONFIG_MODE_INFO> modes;
+    if (!ReadTopology(QDC_ONLY_ACTIVE_PATHS, &paths, &modes)) return;
+    for (const auto& snap : snapshots) {
+      for (const auto& path : paths) {
+        if (IsMttVdd(path)) continue;
+        if (_wcsicmp(SourceName(path).c_str(), snap.source_name.c_str()) != 0) {
+          continue;
+        }
+        const auto cur = ReadScale(path.sourceInfo);
+        if (!cur) break;
+        const int cur_pct = kScales[cur->current - cur->minimum];
+        if (cur_pct == snap.percent) break;
+        // Find matching relative index for snap.percent in current valid range.
+        const int count = cur->maximum - cur->minimum + 1;
+        for (int idx = 0; idx < count; ++idx) {
+          if (kScales[idx] == snap.percent) {
+            DpiSet set{{static_cast<DISPLAYCONFIG_DEVICE_INFO_TYPE>(UINT32(-4)),
+                        sizeof(DpiSet), path.sourceInfo.adapterId,
+                        path.sourceInfo.id},
+                       cur->minimum + idx};
+            if (DisplayConfigSetDeviceInfo(&set.header) == ERROR_SUCCESS) {
+              LOG_INFO("Tablet display: restored physical DPI {}% (was {}%)",
+                       snap.percent, cur_pct);
+            }
+            break;
+          }
+        }
+        break;
+      }
+    }
   }
   static constexpr UINT32 kConfig =
       SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES;
