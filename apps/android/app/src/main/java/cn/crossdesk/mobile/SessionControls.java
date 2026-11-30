@@ -11,6 +11,7 @@ import static cn.crossdesk.mobile.MobileUi.*;
 final class SessionControls extends FrameLayout {
     private static final int MENU_TOUCH_SIZE_DP = 48;
     private static final int MENU_BUTTON_SIZE_DP = 32;
+    private static final String PREF_NETWORK_HUD_PINNED = "network_hud_pinned";
     interface Actions {
         void disconnect(); void display(); void clipboard(); void key(int code);
         void chord(int code,int[] modifiers); void shortcut(int code); void text(String value); void mute(); void mouse();
@@ -30,6 +31,11 @@ final class SessionControls extends FrameLayout {
     private final Actions actions;
     private final View orb;
     private final LinearLayout waiting;
+    private final LinearLayout networkHud;
+    private final View networkHudDot;
+    private final android.graphics.drawable.GradientDrawable networkHudDotBg;
+    private int networkHudDotColor=0xFF8E8E93;
+    private final TextView networkHudPrimary, networkHudSecondary;
     private View shield;
     private LinearLayout menu;
     private final RemoteKeyboard keyboard;
@@ -63,8 +69,9 @@ final class SessionControls extends FrameLayout {
     private TextView[][] trafficCells;
     private LinearLayout[] trafficRows;
     private TextView[] networkDetails;
+    private TextView networkPinButton;
     private View encryptionLock,encryptionOpen;
-    private boolean muted,relative,orbPositioned,secureAttentionVisible;
+    private boolean muted,relative,orbPositioned,secureAttentionVisible,networkHudPinned,networkHudPositioned;
     private boolean displayScalingAvailable;
     private boolean virtualScalePending;
     private int virtualScalePercent;
@@ -135,6 +142,34 @@ final class SessionControls extends FrameLayout {
         // This container must remain transparent to remote touch outside its controls.
         waiting=ui.column();waiting.setMinimumWidth(ui.dp(200));waiting.setGravity(Gravity.CENTER);waiting.setPadding(ui.dp(20),ui.dp(20),ui.dp(20),ui.dp(20));waiting.setBackground(ui.background(0xB0202024,14));
         ProgressBar progress=new ProgressBar(context);progress.setIndeterminateTintList(android.content.res.ColorStateList.valueOf(Color.WHITE));waiting.addView(progress,ui.size(28,28));ui.gap(waiting,12);TextView message=ui.text(L10n.tr("等待远端画面…"),14,false);message.setTextColor(Color.WHITE);message.setGravity(Gravity.CENTER);waiting.addView(message);addView(waiting,new LayoutParams(-2,-2,Gravity.CENTER));
+        networkHudPinned=context.getSharedPreferences("settings",Context.MODE_PRIVATE).getBoolean(PREF_NETWORK_HUD_PINNED,false);
+        networkHud=ui.column();
+        android.graphics.drawable.GradientDrawable hudBg=ui.background(0xB416181D,10);
+        hudBg.setStroke(ui.dp(0.75f),0x33FFFFFF);
+        networkHud.setBackground(hudBg);
+        networkHud.setPadding(ui.dp(9),ui.dp(5),ui.dp(9),ui.dp(5));
+        networkHud.setElevation(ui.dp(3));
+        networkHud.setVisibility(GONE);
+        LinearLayout hudTop=ui.row();
+        networkHudDot=new View(context);
+        networkHudDotBg=ui.background(0xFF8E8E93,3);
+        networkHudDot.setBackground(networkHudDotBg);
+        LinearLayout.LayoutParams dotParams=ui.size(6,6);dotParams.rightMargin=ui.dp(5);
+        hudTop.addView(networkHudDot,dotParams);
+        networkHudPrimary=ui.text("—",11,true);
+        networkHudPrimary.setTextColor(0xFFF5F5F7);
+        networkHudPrimary.setSingleLine();
+        networkHudPrimary.setFontFeatureSettings("tnum");
+        hudTop.addView(networkHudPrimary);
+        networkHud.addView(hudTop);
+        networkHudSecondary=ui.text("—",10,false);
+        networkHudSecondary.setTextColor(0xFFD1D1D6);
+        networkHudSecondary.setSingleLine();
+        networkHudSecondary.setFontFeatureSettings("tnum");
+        LinearLayout.LayoutParams secParams=new LinearLayout.LayoutParams(-2,-2);secParams.topMargin=ui.dp(2);
+        networkHud.addView(networkHudSecondary,secParams);
+        addView(networkHud,new LayoutParams(-2,-2));
+        drag(networkHud,networkHud,()->{});
         orb=ui.iconButton("display",L10n.tr("展开远程控制菜单"),()->{if(menu==null)openMenu("controls");else closeMenu();});
         FrameLayout button = (FrameLayout) orb;
         button.removeAllViews();
@@ -195,7 +230,7 @@ final class SessionControls extends FrameLayout {
     void setPictureInPicture(boolean value){
         pictureInPicture=value;
         if(value){cancelMouseInput();closeMenu();closeKeyboard();}
-        setVisibility(value?GONE:VISIBLE);positionMouse();
+        setVisibility(value?GONE:VISIBLE);renderNetworkHud();positionMouse();
     }
     private void toggleMouse(){cancelMouseInput();mouseVisible=!mouseVisible;closeMenu();positionMouse();}
     private void positionMouse(){
@@ -217,7 +252,7 @@ final class SessionControls extends FrameLayout {
         mouseBar.setVisibility(VISIBLE);
     }
     void setMuted(boolean value){muted=value;if(menu!=null&&menuPage.equals("controls"))openMenu("controls");}
-    void videoSize(int width,int height){waiting.setVisibility(GONE);positionMouse();}
+    void videoSize(int width,int height){waiting.setVisibility(GONE);renderNetworkHud();positionMouse();}
     void resetVideoStatistics(){statistics(new RemoteNetworkStatistics.Snapshot(network.report,0,0,0,Double.NaN,network.rtt,network.remoteEncoder,network.localDecoder));}
     void statistics(RemoteNetworkStatistics.Snapshot value){network=value;renderNetwork();}
     void videoSettings(RemoteVideoSettings value){settings=value;renderVideoSettings();}
@@ -228,7 +263,7 @@ final class SessionControls extends FrameLayout {
         if(transferLabel!=null){transferLabel.setText(transferStatus);transferLabel.setVisibility(transferStatus.isEmpty()?GONE:VISIBLE);}
         if(saveFileButton!=null)saveFileButton.setVisibility(hasReceivedFile?VISIBLE:GONE);
     }
-    private void closeMenu(){if(!settings.pending)settings.failed=false;if(!resolutions.pending)resolutions.failed=false;if(resolutionDialog!=null){resolutionDialog.dismiss();resolutionDialog=null;}if(virtualScaleDialog!=null){virtualScaleDialog.dismiss();virtualScaleDialog=null;}virtualScaleButton=null;resolutionButton=resolutionFeedback=null;if(menu!=null){removeView(menu);menu=null;menuScroll=null;}if(shield!=null){removeView(shield);shield=null;}videoFeedback=transferLabel=saveFileButton=null;privacyFeedback=privacyCaption=null;privacyButton=null;privacyIcon=null;trafficCells=null;trafficRows=null;networkDetails=null;encryptionLock=encryptionOpen=null;settingRows.clear();orb.setContentDescription(L10n.tr("展开远程控制菜单"));positionMouse();}
+    private void closeMenu(){if(!settings.pending)settings.failed=false;if(!resolutions.pending)resolutions.failed=false;if(resolutionDialog!=null){resolutionDialog.dismiss();resolutionDialog=null;}if(virtualScaleDialog!=null){virtualScaleDialog.dismiss();virtualScaleDialog=null;}virtualScaleButton=null;resolutionButton=resolutionFeedback=null;if(menu!=null){removeView(menu);menu=null;menuScroll=null;}if(shield!=null){removeView(shield);shield=null;}videoFeedback=transferLabel=saveFileButton=null;privacyFeedback=privacyCaption=null;privacyButton=null;privacyIcon=null;trafficCells=null;trafficRows=null;networkDetails=null;networkPinButton=null;encryptionLock=encryptionOpen=null;settingRows.clear();orb.setContentDescription(L10n.tr("展开远程控制菜单"));positionMouse();}
     private void openMenu(String page){actions.menuOpened();
         cancelMouseInput();
         closeMenu();menuPage=page;shield=new View(getContext());shield.setOnClickListener(v->closeMenu());addView(shield,new LayoutParams(-1,-1));
@@ -236,7 +271,18 @@ final class SessionControls extends FrameLayout {
         LinearLayout header=ui.row();
         if(!page.equals("controls"))header.addView(ui.iconButton("back",L10n.tr("返回控制栏"),()->openMenu("controls")),ui.size(28,32));
         TextView title=ui.text(page.equals("controls")?L10n.tr("●  已连接"):page.equals("video")?L10n.tr("画面设置"):L10n.tr("网络状态"),14,true);
-        header.addView(title,new LinearLayout.LayoutParams(0,-2,1));header.addView(ui.iconButton("close",L10n.tr("关闭控制栏"),this::closeMenu),ui.size(30,32));menu.addView(header);ui.gap(menu,9);
+        header.addView(title,new LinearLayout.LayoutParams(0,-2,1));
+        if(page.equals("network")){
+            networkPinButton=ui.text("",11,true);
+            networkPinButton.setPadding(ui.dp(10),ui.dp(5),ui.dp(10),ui.dp(5));
+            networkPinButton.setSingleLine();
+            networkPinButton.setClickable(true);networkPinButton.setFocusable(true);
+            networkPinButton.setOnClickListener(v->toggleNetworkHudPinned());
+            LinearLayout.LayoutParams pinParams=new LinearLayout.LayoutParams(-2,-2);pinParams.rightMargin=ui.dp(6);
+            header.addView(networkPinButton,pinParams);
+            renderNetworkPinButton();
+        }
+        header.addView(ui.iconButton("close",L10n.tr("关闭控制栏"),this::closeMenu),ui.size(30,32));menu.addView(header);ui.gap(menu,9);
         if(page.equals("video")){videoFeedback=ui.text("",12,false);videoFeedback.setTextColor(SECONDARY);videoFeedback.setPadding(0,0,0,ui.dp(9));menu.addView(videoFeedback);}
         ScrollView scroll=new ScrollView(getContext());menuScroll=scroll;menu.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));LinearLayout body=ui.column();scroll.addView(body);
         if(page.equals("network")){
@@ -386,7 +432,48 @@ final class SessionControls extends FrameLayout {
             LinearLayout.LayoutParams p=i==2?ui.size(46,16):new LinearLayout.LayoutParams(0,ui.dp(16),1);p.leftMargin=ui.dp(4);row.addView(cell,p);cells[i]=cell;}
         return row;
     }
+    private void toggleNetworkHudPinned(){
+        networkHudPinned=!networkHudPinned;
+        getContext().getSharedPreferences("settings",Context.MODE_PRIVATE).edit().putBoolean(PREF_NETWORK_HUD_PINNED,networkHudPinned).apply();
+        renderNetworkPinButton();
+        renderNetworkHud();
+    }
+    private void renderNetworkPinButton(){
+        if(networkPinButton==null)return;
+        networkPinButton.setText(networkHudPinned?L10n.tr("已固定"):L10n.tr("固定悬浮"));
+        networkPinButton.setTextColor(networkHudPinned?Color.WHITE:INK);
+        networkPinButton.setBackground(ui.background(networkHudPinned?BLUE:0xFFF0F0F2,12));
+    }
+    private static String shortCodecTag(String encoder,String decoder){
+        String probe=(encoder!=null&&!encoder.isEmpty()?encoder:decoder);
+        if(probe==null||probe.isEmpty())return "";
+        String lower=probe.toLowerCase(java.util.Locale.ROOT);
+        if(lower.contains("av1")||lower.contains("av01"))return "AV1";
+        if(lower.contains("265")||lower.contains("hevc"))return "H.265";
+        if(lower.contains("264")||lower.contains("avc"))return "H.264";
+        return "";
+    }
+    private void renderNetworkHud(){
+        boolean show=networkHudPinned&&!pictureInPicture&&waiting.getVisibility()==GONE;
+        networkHud.setVisibility(show?VISIBLE:GONE);
+        if(!show)return;
+        RemoteNetworkStatistics.Traffic video=network.report==null?null:network.report.traffic[0];
+        int mode=network.report==null?2:network.report.mode;
+        String modeTag=mode==0?L10n.tr("直连"):mode==1?L10n.tr("中继"):L10n.tr("连接中");
+        int dotColor=mode==0?0xFF34C759:mode==1?0xFFFF9F0A:0xFF8E8E93;
+        if(dotColor!=networkHudDotColor){networkHudDotColor=dotColor;networkHudDotBg.setColor(dotColor);}
+        String rate=RemoteNetworkStatistics.bitrate(video==null?-1:video.inbound);
+        double delay=Double.isFinite(network.latency)?network.latency:network.rtt;
+        String line1=modeTag+"  "+rate+" · "+network.fps+" FPS · "+RemoteNetworkStatistics.latency(delay);
+        String res=network.width>0&&network.height>0?network.width+"×"+network.height:"—";
+        String loss=RemoteNetworkStatistics.loss(video==null?Double.NaN:video.loss);
+        String codec=shortCodecTag(network.remoteEncoder,network.localDecoder);
+        String line2=res+" · "+L10n.tr("丢包")+" "+loss+(codec.isEmpty()?"":" · "+codec);
+        if(!android.text.TextUtils.equals(networkHudPrimary.getText(),line1))networkHudPrimary.setText(line1);
+        if(!android.text.TextUtils.equals(networkHudSecondary.getText(),line2))networkHudSecondary.setText(line2);
+    }
     private void renderNetwork(){
+        renderNetworkHud();
         if(trafficCells==null)return;
         String[] names={L10n.tr("视频"),L10n.tr("音频"),L10n.tr("数据"),L10n.tr("合计")};
         for(int i=0;i<4;i++){
@@ -437,6 +524,11 @@ final class SessionControls extends FrameLayout {
         cancelMouseInput();
         if(menu!=null&&menuPage.equals("controls")&&menuColumns!=controlColumns())openMenu("controls");
         orb.setX(bound(orb.getX(),ui.dp(8),getWidth()-orb.getWidth()-ui.dp(8)));orb.setY(bound(orb.getY(),ui.dp(8),getHeight()-orb.getHeight()-ui.dp(8)));
+        if(networkHud.getVisibility()==VISIBLE&&networkHud.getWidth()>0){
+            if(!networkHudPositioned){networkHud.setX(ui.dp(12));networkHud.setY(ui.dp(14));networkHudPositioned=true;}
+            networkHud.setX(bound(networkHud.getX(),ui.dp(8),getWidth()-networkHud.getWidth()-ui.dp(8)));
+            networkHud.setY(bound(networkHud.getY(),ui.dp(8),getHeight()-networkHud.getHeight()-ui.dp(8)));
+        }
         if(menu!=null||keyboard.isOpen())requestLayout();
         positionKeyboard();
         positionMouse();
@@ -462,6 +554,11 @@ final class SessionControls extends FrameLayout {
         super.onLayout(changed,left,top,right,bottom);
         if(!orbPositioned){orb.setX(Math.max(ui.dp(12),getWidth()-ui.dp(MENU_TOUCH_SIZE_DP+12)));orb.setY(ui.dp(17));orbPositioned=true;}
         orb.setX(bound(orb.getX(),ui.dp(8),getWidth()-orb.getWidth()-ui.dp(8)));orb.setY(bound(orb.getY(),ui.dp(8),getHeight()-orb.getHeight()-ui.dp(8)));
+        if(networkHud.getVisibility()==VISIBLE&&networkHud.getWidth()>0){
+            if(!networkHudPositioned){networkHud.setX(ui.dp(12));networkHud.setY(ui.dp(14));networkHudPositioned=true;}
+            networkHud.setX(bound(networkHud.getX(),ui.dp(8),getWidth()-networkHud.getWidth()-ui.dp(8)));
+            networkHud.setY(bound(networkHud.getY(),ui.dp(8),getHeight()-networkHud.getHeight()-ui.dp(8)));
+        }
         // New/rebuilt menus have real dimensions now; position them in the same frame.
         positionMenu();
         positionKeyboard();
