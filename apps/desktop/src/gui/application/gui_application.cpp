@@ -1263,7 +1263,8 @@ int GuiApplication::Run() {
     return -1;
   }
 #if _WIN32
-  const auto backend = ConfigureWindowsSlintBackend();
+  const auto backend = ConfigureWindowsSlintBackend(
+      10000, config_center_->IsWindowsGuiSoftwareRendererEnabled());
   if (!backend.success) {
     LOG_ERROR("{}", backend.diagnostic);
     SDL_Quit();
@@ -4544,7 +4545,11 @@ void GuiApplication::ScheduleNextVideoFrame() {
     return;
   }
 #endif
-  if (IsTrayIdle()) {
+  const bool stream_visible =
+      ui_->stream && (*ui_->stream)->window().is_visible() &&
+      !(*ui_->stream)->window().is_minimized();
+  if (IsTrayIdle() ||
+      (!stream_visible && !video_frame_dirty_.load(std::memory_order_acquire))) {
     next_video_frame_time_ = {};
     ui_->video_timer.start(slint::TimerMode::SingleShot, 250ms,
                            [this] { ScheduleNextVideoFrame(); });

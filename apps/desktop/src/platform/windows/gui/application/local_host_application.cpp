@@ -412,7 +412,9 @@ void GuiApplication::TickLocalHost() {
     }
   }
   if (unattended_host_ && GetTickCount64() >= next_local_host_status_) {
-    next_local_host_status_ = GetTickCount64() + 250;
+    const bool host_idle = !HasActiveSession() && !screen_capturer_is_started_ &&
+                           !start_screen_capturer_ && !is_server_mode_;
+    next_local_host_status_ = GetTickCount64() + (host_idle ? 1000 : 250);
     PublishLocalHostStatus();
     if (show_offline_warning_window_) {
       error(offline_warning_text_);

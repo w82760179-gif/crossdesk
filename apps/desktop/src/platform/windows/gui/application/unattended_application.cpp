@@ -51,7 +51,7 @@ int GuiApplication::RunUnattended(void* stop_event) {
   local_host_ = std::make_shared<LocalHostChannel>(true);
   ULONGLONG last_status = 0;
   ULONGLONG next_peer_attempt = 0;
-  while (WaitForSingleObject(stop_event, 16) == WAIT_TIMEOUT) {
+  while (WaitForSingleObject(stop_event, 0) == WAIT_TIMEOUT) {
     HandleSessionCleanup();
     HandlePasswordChangeResult();
     HandleCredentialRecovery();
@@ -81,6 +81,25 @@ int GuiApplication::RunUnattended(void* stop_event) {
       TranslateMessage(&message);
       DispatchMessageW(&message);
     }
+
+    bool password_busy = false;
+    {
+      std::lock_guard<std::mutex> lock(password_change_mutex_);
+      password_busy =
+          password_change_pending_ || credential_recovery_in_progress_;
+    }
+    const bool host_active =
+        HasActiveSession() || is_server_mode_ || start_screen_capturer_ ||
+        screen_capturer_is_started_ || start_mouse_controller_ ||
+        start_keyboard_capturer_ || !peer_ || !signal_connected_.load() ||
+        password_busy;
+    const DWORD wait_ms = host_active ? 16 : 250;
+    HANDLE waits[2] = {
+        stop_event, local_host_ ? local_host_->IncomingEvent() : nullptr};
+    const DWORD wait_count = waits[1] ? 2 : 1;
+    const DWORD wait_result =
+        MsgWaitForMultipleObjects(wait_count, waits, FALSE, wait_ms, QS_ALLINPUT);
+    if (wait_result == WAIT_OBJECT_0 || wait_result == WAIT_FAILED) break;
   }
 
   // Quiesce network callbacks before destroying the controllers they use.

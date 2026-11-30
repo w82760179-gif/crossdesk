@@ -23,7 +23,7 @@ inline constexpr char kSlintRendererProbeArgument[] = "--slint-renderer-probe";
 // Call before creating any Slint components. The executable's main() must
 // dispatch kSlintRendererProbeArgument before services, settings or the daemon.
 SlintBackendSelection ConfigureWindowsSlintBackend(
-    uint32_t probe_timeout_ms = 10000);
+    uint32_t probe_timeout_ms = 10000, bool prefer_software = false);
 
 // Internal child-process entry point; never call in the main application.
 int RunSlintRendererProbe();

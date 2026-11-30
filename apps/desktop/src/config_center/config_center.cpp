@@ -159,6 +159,14 @@ int ConfigCenter::Load() {
                       disable_receiver_padding_probing_);
     persist_config_migration = true;
   }
+  windows_gui_software_renderer_ = ini_->GetBoolValue(
+      section_, "windows_gui_software_renderer",
+      kDefaultWindowsGuiSoftwareRenderer);
+  if (!ini_->GetValue(section_, "windows_gui_software_renderer", nullptr)) {
+    ini_->SetBoolValue(section_, "windows_gui_software_renderer",
+                      windows_gui_software_renderer_);
+    persist_config_migration = true;
+  }
   // Populate old configurations and repair invalid values so the file shows
   // the estimates that will actually be used for subsequent connections.
   for (const auto& entry :
@@ -289,6 +297,8 @@ int ConfigCenter::Save() {
   ini_->SetLongValue(section_, "relay_start_bitrate_bps", relay_start_bitrate_bps_);
   ini_->SetBoolValue(section_, "disable_receiver_padding_probing",
                     disable_receiver_padding_probing_);
+  ini_->SetBoolValue(section_, "windows_gui_software_renderer",
+                    windows_gui_software_renderer_);
   ini_->SetBoolValue(section_, "enable_turn",
                     turn_mode_ != TURN_MODE::DISABLED);
   ini_->SetBoolValue(section_, "enable_srtp", true);
@@ -695,6 +705,10 @@ int ConfigCenter::GetRelayMaxBitrateBps() const {
 
 bool ConfigCenter::IsReceiverPaddingProbingDisabled() const {
   return disable_receiver_padding_probing_;
+}
+
+bool ConfigCenter::IsWindowsGuiSoftwareRendererEnabled() const {
+  return windows_gui_software_renderer_;
 }
 
 bool ConfigCenter::IsForceRelay() const {

@@ -84,10 +84,18 @@ std::string ProbeSlintRenderer(DWORD timeout_ms) {
 
 }  // namespace
 
-SlintBackendSelection ConfigureWindowsSlintBackend(uint32_t probe_timeout_ms) {
+SlintBackendSelection ConfigureWindowsSlintBackend(uint32_t probe_timeout_ms,
+                                                   bool prefer_software) {
   if (const char* requested = std::getenv("SLINT_BACKEND");
       requested && requested[0] != '\0') {
     return {true, requested, "Using explicitly requested Slint backend"};
+  }
+  if (prefer_software) {
+    if (_putenv_s("SLINT_BACKEND", "winit-software") != 0) {
+      return {false, {}, "Unable to select configured Slint software rendering"};
+    }
+    return {true, "winit-software",
+            "Using software GUI renderer (zero idle GPU/OpenGL footprint)"};
   }
 
   // Slint creates its own GL context. A successful SDL/WGL capability check

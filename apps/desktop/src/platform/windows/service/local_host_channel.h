@@ -30,16 +30,18 @@ class LocalHostChannel {
   // Fail pending user-session operations and reconnect without closing RTC.
   void Reconnect();
   std::vector<nlohmann::json> Receive();
+  HANDLE IncomingEvent() const { return incoming_event_; }
 
  private:
   void Run();
   bool Authenticate(HANDLE pipe, std::string& reason) const;
-  bool Read(HANDLE pipe, HANDLE event, void* bytes, DWORD size);
   bool QueueIncoming(nlohmann::json message, size_t size);
   void SetConnected(bool connected);
   const bool server_;
   DWORD session_ = 0;
   HANDLE stop_ = nullptr;
+  HANDLE wake_ = nullptr;
+  HANDLE incoming_event_ = nullptr;
   std::thread worker_;
   std::atomic<bool> connected_{false};
   std::mutex mutex_;

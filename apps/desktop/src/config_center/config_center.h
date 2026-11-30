@@ -71,6 +71,7 @@ class ConfigCenter {
   int GetRelayStartBitrateBps() const;
   int GetRelayMaxBitrateBps() const;
   bool IsReceiverPaddingProbingDisabled() const;
+  bool IsWindowsGuiSoftwareRendererEnabled() const;
   bool IsForceRelay() const;
   bool IsEnableSrtp() const;
   std::string GetSignalServerHost() const;
@@ -118,6 +119,8 @@ class ConfigCenter {
   int relay_max_bitrate_bps_ = kDefaultRelayMaxBitrateBps;
   static constexpr bool kDefaultDisableReceiverPaddingProbing = true;
   bool disable_receiver_padding_probing_ = kDefaultDisableReceiverPaddingProbing;
+  static constexpr bool kDefaultWindowsGuiSoftwareRenderer = true;
+  bool windows_gui_software_renderer_ = kDefaultWindowsGuiSoftwareRenderer;
   std::string signal_server_host_ = "";
   std::string signal_server_host_default_ = "api.crossdesk.cn";
   int signal_server_port_ = 0;
