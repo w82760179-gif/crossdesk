@@ -1620,7 +1620,17 @@ void GuiApplication::InitializeSystemTray() {
   auto show_window = [this] { ShowMainWindow(); };
   auto hide_window = [this] {
     if (ui_) {
+#if _WIN32
+      // Minimize before hiding so Slint/winit tears down its non-minimized
+      // 60 Hz presentation/wait state while hidden in the tray.
+      ui_->main->window().set_minimized(true);
+#endif
       ui_->main->hide();
+#if _WIN32
+      if (const HWND hwnd = ui_->main->window().win32_hwnd()) {
+        ShowWindow(hwnd, SW_HIDE);
+      }
+#endif
     }
   };
   auto open_settings = [this, show_window] {
@@ -2690,6 +2700,8 @@ void GuiApplication::Tick() {
   const bool tray_idle = IsTrayIdle();
   const int desired_tick_ms = DesiredTickIntervalMs();
   if (desired_tick_ms != tick_interval_ms_) {
+    LOG_INFO("GUI tick interval changed: {}ms -> {}ms (tray_idle={})",
+             tick_interval_ms_, desired_tick_ms, tray_idle);
     tick_interval_ms_ = desired_tick_ms;
     ui_->timer.start(slint::TimerMode::Repeated,
                      std::chrono::milliseconds(tick_interval_ms_),
