@@ -47,6 +47,12 @@ WinTray::WinTray(HWND app_hwnd, HICON icon, const std::wstring& tooltip,
       CreateWindowEx(0, wc.lpszClassName, L"TrayMsg", 0, 0, 0, 0, 0,
                      HWND_MESSAGE, nullptr, wc.hInstance, nullptr);
 
+  // Allow tray callback messages from Explorer even if CrossDesk runs elevated.
+  if (hwnd_message_only_) {
+    ChangeWindowMessageFilterEx(hwnd_message_only_, WM_TRAY_CALLBACK,
+                                MSGFLT_ALLOW, nullptr);
+  }
+
   // store pointer to this WinTray instance in window data
   SetWindowLongPtr(hwnd_message_only_, GWLP_USERDATA,
                    reinterpret_cast<LONG_PTR>(this));

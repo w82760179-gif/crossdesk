@@ -1596,7 +1596,18 @@ void GuiApplication::ShowMainWindow(const std::string& activation_token) {
   const HWND window = ui_->main->window().win32_hwnd();
   ConfigureWindowsWindowIcons(window);
   ShowWindow(window, IsIconic(window) ? SW_RESTORE : SW_SHOW);
-  SetForegroundWindow(window);
+  BringWindowToTop(window);
+  if (!SetForegroundWindow(window)) {
+    const HWND fg = GetForegroundWindow();
+    const DWORD fg_tid = fg ? GetWindowThreadProcessId(fg, nullptr) : 0;
+    const DWORD cur_tid = GetCurrentThreadId();
+    if (fg_tid != 0 && fg_tid != cur_tid &&
+        AttachThreadInput(fg_tid, cur_tid, TRUE)) {
+      BringWindowToTop(window);
+      SetForegroundWindow(window);
+      AttachThreadInput(fg_tid, cur_tid, FALSE);
+    }
+  }
 #endif
 #if defined(__APPLE__)
   ConfigureMainWindowChrome(ui_->main->window().appkit_view());

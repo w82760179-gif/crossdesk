@@ -26,11 +26,11 @@ package("slint")
     if is_plat("windows") then
         -- Include CRT linkage in the package hash so cached /MD builds are not reused.
         add_configs("static_crt", {description = "Statically link the Windows C runtime", default = true, type = "boolean", readonly = true})
-        -- Stop winit TimerBasedFrameThrottle when hiding a window on Windows so hidden
-        -- tray windows do not keep a 60+ Hz redraw timer running forever.
-        add_configs("stop_hidden_frame_throttle", {description = "Stop winit frame throttle timer when window is hidden", default = true, type = "boolean", readonly = true})
+        -- Stop winit TimerBasedFrameThrottle when hidden and force full software
+        -- repaint when re-showing a hidden/occluded Windows window.
+        add_configs("windows_hidden_tray_fixes_v2", {description = "Stop hidden frame throttle and force full software repaint on Windows show", default = true, type = "boolean", readonly = true})
         add_patches("1.17.1", path.join(os.scriptdir(), "patches/1.17.1-stop-frame-throttle-when-hidden.patch"),
-            "aa628caa1bd84d15db03dc17458bfa9007a6473c46daa80b926186a1bf001b0a")
+            "63255a57da44cc9fa23034c32b33308cc14dbf2b2f86bea08c9d91dad6a82129")
     end
 
     add_deps("cmake~slint >=3.21 <4.0", {host = true, private = true, system = false})
