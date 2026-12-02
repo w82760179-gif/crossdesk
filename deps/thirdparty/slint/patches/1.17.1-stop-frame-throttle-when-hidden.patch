@@ -1,0 +1,76 @@
+--- a/internal/backends/winit/frame_throttle.rs
++++ b/internal/backends/winit/frame_throttle.rs
+@@ -30,6 +30,7 @@
+ 
+ pub trait FrameThrottle {
+     fn request_throttled_redraw(&self, winit_window: &winit::window::Window);
++    fn stop(&self) {}
+ }
+ 
+ struct TimerBasedFrameThrottle {
+@@ -73,6 +74,10 @@
+             }
+         });
+     }
++
++    fn stop(&self) {
++        self.timer.stop();
++    }
+ }
+ 
+ fn redraw_now(window_adapter: &Weak<WinitWindowAdapter>) {
+--- a/internal/backends/winit/winitwindowadapter.rs
++++ b/internal/backends/winit/winitwindowadapter.rs
+@@ -243,6 +243,12 @@
+         }
+     }
+ 
++    fn stop_frame_throttle(&self) {
++        if let Self::HasWindow { frame_throttle, .. } = self {
++            frame_throttle.stop();
++        }
++    }
++
+     fn set_maximized(&self, maximized: bool) {
+         match self {
+             Self::HasWindow { window, .. } => window.set_maximized(maximized),
+@@ -689,12 +695,11 @@
+ 
+     /// Draw the items of the specified `component` in the given window.
+     pub fn draw(&self) -> Result<(), PlatformError> {
++        self.pending_redraw.set(false);
+         if matches!(self.shown.get(), WindowVisibility::Hidden) {
+             return Ok(()); // caller bug, doesn't make sense to call draw() when not shown
+         }
+ 
+-        self.pending_redraw.set(false);
+-
+         if let Some(winit_window) = self.winit_window_or_none.borrow().as_window() {
+             // on macOS we sometimes don't get a resize event after calling
+             // request_inner_size(), it returning None (promising a resize event), and then delivering RedrawRequested. To work around this,
+@@ -1157,8 +1162,15 @@
+             #[cfg(ios_and_friends)]
+             self.request_redraw();
+ 
++            // Re-showing a hidden window may have skipped redraw requests while hidden.
++            #[cfg(not(ios_and_friends))]
++            if recreating_window {
++                self.request_redraw();
++            }
++
+             Ok(())
+         } else {
++            self.winit_window_or_none.borrow().stop_frame_throttle();
+             // Wayland doesn't support hiding a window, only destroying it entirely.
+             if self.winit_window_or_none.borrow().as_window().is_some_and(|winit_window| {
+                 use raw_window_handle::HasWindowHandle;
+@@ -1280,6 +1292,9 @@
+     }
+ 
+     fn request_redraw(&self) {
++        if matches!(self.shown.get(), WindowVisibility::Hidden) {
++            return;
++        }
+         if !self.pending_redraw.replace(true)
+             && let WinitWindowOrNone::HasWindow { window, frame_throttle, .. } =
+                 &*self.winit_window_or_none.borrow()

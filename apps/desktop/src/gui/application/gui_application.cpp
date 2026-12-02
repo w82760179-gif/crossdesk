@@ -1620,11 +1620,6 @@ void GuiApplication::InitializeSystemTray() {
   auto show_window = [this] { ShowMainWindow(); };
   auto hide_window = [this] {
     if (ui_) {
-#if _WIN32
-      // Minimize before hiding so Slint/winit tears down its non-minimized
-      // 60 Hz presentation/wait state while hidden in the tray.
-      ui_->main->window().set_minimized(true);
-#endif
       ui_->main->hide();
 #if _WIN32
       if (const HWND hwnd = ui_->main->window().win32_hwnd()) {
