@@ -65,6 +65,7 @@ class ScreenCapturerDxgi : public ScreenCapturer {
   bool CreateDuplicationForMonitor(int monitor_index);
   void CaptureLoop();
   bool ConvertFrame(int frame_monitor, bool* cursor_embedded,
+                    bool* cursor_composited,
                     CursorFrameCompositor& compositor,
                     Nv12SlicePool& nv12_pool);
   void ReleaseDuplication();

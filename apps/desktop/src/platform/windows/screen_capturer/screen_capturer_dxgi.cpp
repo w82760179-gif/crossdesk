@@ -455,9 +455,11 @@ class Nv12SlicePool {
 };
 
 bool ScreenCapturerDxgi::ConvertFrame(int frame_monitor, bool* cursor_embedded,
+                                      bool* cursor_composited,
                                       CursorFrameCompositor& compositor,
                                       Nv12SlicePool& nv12_pool) {
   *cursor_embedded = false;
+  if (cursor_composited) *cursor_composited = false;
   if (!staging_) return false;
   D3D11_TEXTURE2D_DESC src_desc{};
   staging_->GetDesc(&src_desc);
@@ -530,6 +532,7 @@ bool ScreenCapturerDxgi::ConvertFrame(int frame_monitor, bool* cursor_embedded,
           pixels = composited;
           stride = even_width * 4;
           *cursor_embedded = true;
+          if (cursor_composited) *cursor_composited = true;
         }
       }
     }
@@ -570,6 +573,7 @@ void ScreenCapturerDxgi::CaptureLoop() {
   };
   bool cached_frame_valid = false;
   bool cached_cursor_embedded = false;
+  bool cached_cursor_composited = false;
   int cached_monitor = -1;
   uint64_t cached_generation = 0;
   auto next_topology_check = std::chrono::steady_clock::now();
@@ -620,11 +624,23 @@ void ScreenCapturerDxgi::CaptureLoop() {
       if (!cached_frame_valid || cached_generation != duplication_generation_ ||
           cached_monitor != monitor_index_.load() || !callback_ || !nv12_frame_)
         return;
-      // Recompose from the clean staging texture while showing a cursor, or
-      // once after disabling it. Never replay a baked-in stale cursor.
-      if ((show_cursor_.load(std::memory_order_relaxed) || cached_cursor_embedded) &&
-          !ConvertFrame(cached_monitor, &cached_cursor_embedded, cursor_compositor, nv12_pool)) {
+      // Recompose from the clean staging texture only while we actively
+      // composite a software cursor on top of staging_, or once after
+      // disabling it so we never replay a stale self-composited cursor.
+      // Do not re-map/re-convert unchanged frames solely because the OS/IDD
+      // already baked its own cursor into staging_ (cached_cursor_embedded).
+      const bool wants_software_compose =
+          show_cursor_.load(std::memory_order_relaxed) &&
+          (cached_monitor < 0 ||
+           cached_monitor >= static_cast<int>(display_info_list_.size()) ||
+           SharedDxgiCursorState().ShouldDrawCursor(
+               true, display_info_list_[cached_monitor].handle));
+      if ((wants_software_compose || cached_cursor_composited) &&
+          !ConvertFrame(cached_monitor, &cached_cursor_embedded,
+                        &cached_cursor_composited, cursor_compositor,
+                        nv12_pool)) {
         cached_frame_valid = false;
+        cached_cursor_composited = false;
         return;
       }
       const auto stream_id = MakeDisplayStreamId(cached_monitor);
@@ -730,8 +746,10 @@ void ScreenCapturerDxgi::CaptureLoop() {
     d3d_context_->CopyResource(staging_.Get(), acquired_tex.Get());
 
     bool cursor_embedded = false;
+    bool cursor_composited = false;
     const bool converted =
-        ConvertFrame(frame_monitor, &cursor_embedded, cursor_compositor, nv12_pool);
+        ConvertFrame(frame_monitor, &cursor_embedded, &cursor_composited,
+                     cursor_compositor, nv12_pool);
 
     const std::string stream_id = MakeDisplayStreamId(frame_monitor);
     cached_generation = duplication_generation_;
@@ -764,6 +782,7 @@ void ScreenCapturerDxgi::CaptureLoop() {
       callback_(nv12_frame_, nv12_width_ * nv12_height_ * 3 / 2, nv12_width_,
                 nv12_height_, stream_id.c_str(), nullptr);
       cached_cursor_embedded = cursor_embedded;
+      cached_cursor_composited = cursor_composited;
       cached_monitor = frame_monitor;
       cached_frame_valid = true;
       advance_deadline();
