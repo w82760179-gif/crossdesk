@@ -318,12 +318,13 @@ bool ScreenCapturerDxgi::CreateDuplicationForMonitor(int monitor_index) {
   DXGI_OUTPUT_DESC output_desc{};
   software_cursor_output_ =
       SUCCEEDED(outputs_[monitor_index]->GetDesc(&output_desc)) &&
-      IsUsbmmiddDisplayDevice(output_desc.DeviceName);
+      (IsUsbmmiddDisplayDevice(output_desc.DeviceName) ||
+       IsMttVddDisplayDevice(output_desc.DeviceName));
   SharedDxgiCursorState().BeginOutput(
       display_info_list_[monitor_index].handle, software_cursor_output_);
   last_logged_cursor_embedding_ = -1;
-  LOG_INFO("DXGI: duplication ready, monitor={}, rotation={}, adapter='{}'",
-           monitor_index, static_cast<int>(rotation_),
+  LOG_INFO("DXGI: duplication ready, monitor={}, rotation={}, software_cursor={}, adapter='{}'",
+           monitor_index, static_cast<int>(rotation_), software_cursor_output_,
            WideToUtf8(adapter_desc.Description));
   return true;
 }

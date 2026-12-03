@@ -95,13 +95,26 @@ bool CapturesUsbmmiddOutput(ScreenCapturer* capturer) {
          IsUsbmmiddDisplayDevice(info.szDevice);
 }
 
+bool CapturesSoftwareCursorVirtualOutput(ScreenCapturer* capturer) {
+  if (!capturer) return false;
+  const auto displays = capturer->GetDisplayInfoList();
+  const int selected = capturer->GetCurrentMonitorIndex();
+  if (selected < 0 || selected >= static_cast<int>(displays.size())) return false;
+  MONITORINFOEXW info{};
+  info.cbSize = sizeof(info);
+  return displays[selected].handle &&
+         GetMonitorInfoW(static_cast<HMONITOR>(displays[selected].handle), &info) &&
+         (IsUsbmmiddDisplayDevice(info.szDevice) ||
+          IsMttVddDisplayDevice(info.szDevice));
+}
+
 bool BackendCursorCapture(ScreenCapturer* capturer, bool requested) {
-  // GDI cannot exclude usbmmidd's software cursor. Compose and advertise it
-  // as part of the frame so native controllers suppress their extra cursor.
-  // DXGI already detects cursor embedding from the selected output's metadata.
+  // GDI cannot exclude an IDD's software cursor (usbmmidd / MttVDD). Compose
+  // and advertise it as part of the frame so native controllers suppress their
+  // extra cursor. DXGI detects cursor embedding from the output metadata.
   return requested || (dynamic_cast<ScreenCapturerGdi*>(capturer) &&
                         !SharedDxgiCursorState().PrivacyCursorHidden() &&
-                        CapturesUsbmmiddOutput(capturer));
+                        CapturesSoftwareCursorVirtualOutput(capturer));
 }
 
 // Debug aid: CROSSDESK_FORCE_HEADLESS=1 makes a host that has monitors behave

@@ -499,6 +499,23 @@ bool IsUsbmmiddDisplayDevice(const std::wstring& device_name,
   return false;
 }
 
+bool IsMttVddDisplayDevice(const std::wstring& device_name,
+                           bool require_attached) {
+  if (device_name.empty()) return false;
+  for (DWORD index = 0;; ++index) {
+    DISPLAY_DEVICEW device{sizeof(device)};
+    if (!EnumDisplayDevicesW(nullptr, index, &device, 0)) break;
+    if (_wcsicmp(device.DeviceName, device_name.c_str()) != 0) continue;
+    const bool attached =
+        (device.StateFlags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP) != 0;
+    if ((!require_attached || attached) &&
+        IsMttVddAdapter(device.DeviceString, device.DeviceID)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 bool IsUsbmmiddDriverInstalled() {
   const HDEVINFO device_info = SetupDiGetClassDevsW(
       &GUID_DEVCLASS_DISPLAY, nullptr, nullptr, DIGCF_PRESENT);

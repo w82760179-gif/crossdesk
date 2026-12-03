@@ -57,6 +57,8 @@ int CountUsbmmiddMonitors();
 std::wstring FindUsbmmiddDisplayDeviceName();
 bool IsUsbmmiddDisplayDevice(const std::wstring& device_name,
                              bool require_attached = true);
+bool IsMttVddDisplayDevice(const std::wstring& device_name,
+                           bool require_attached = true);
 // Root-enumerated device node present, plugged or not.
 bool IsUsbmmiddDriverInstalled();
 

@@ -80,6 +80,22 @@ inline bool IsUsbmmiddAdapter(const std::wstring& device_string,
          ContainsCaseInsensitive(device_string, kUsbmmiddAdapterDescription);
 }
 
+// Virtual Display Driver (MttVDD) is an indirect display driver that composites
+// the pointer into its desktop surface just like usbmmidd. Recognize it for
+// cursor-embedding detection without changing usbmmidd driver provisioning.
+inline bool EqualsCaseInsensitive(const std::wstring& a,
+                                  const std::wstring& b) {
+  return a.size() == b.size() && ContainsCaseInsensitive(a, b);
+}
+
+inline bool IsMttVddAdapter(const std::wstring& device_string,
+                            const std::wstring& device_id) {
+  return EqualsCaseInsensitive(device_string, L"Virtual Display Driver") ||
+         EqualsCaseInsensitive(device_string, L"MttVDD Virtual Display Driver") ||
+         ContainsCaseInsensitive(device_id, L"MttVDD") ||
+         ContainsCaseInsensitive(device_id, L"MTT1337");
+}
+
 // Exact match first; otherwise the largest mode that fits inside the request,
 // so a 4K request on a 1080p-only package still yields the best available
 // picture; otherwise the smallest mode the driver offers.
