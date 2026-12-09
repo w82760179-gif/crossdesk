@@ -184,20 +184,21 @@ int SessionDeviceManager::InitializeScreenCapturer() {
   last_frame_time_ = {};
   next_frame_deadline_ = {};
   ResetCaptureMetrics();
-  // Keep the shared source ready for either live rate. MiniRTC admits 30/60
-  // frames independently per viewer, so switching never restarts native
-  // capture.
-  const int fps = 90;
-  LOG_INFO("Init screen capturer with {} fps", fps);
+  // Match capture pacing to the highest active viewer request (default 90)
+  // so 60 fps viewers receive uniform 16.67 ms frames without 90->60 pulldown
+  // judder, while switching rates updates capture live without restart.
+  const int init_fps = capture_target_fps_.load(std::memory_order_relaxed);
+  LOG_INFO("Init screen capturer with {} fps", init_fps);
   SetDisplayInfoList({});
   registered_display_stream_count_ = 0;
   last_video_frame_stream_id_.clear();
   invalid_video_stream_id_logged_ = false;
 
   const int init_ret = screen_capturer_->Init(
-      fps, [this, fps](unsigned char *data, int size, int width, int height,
+      init_fps, [this](unsigned char *data, int size, int width, int height,
                        const char *display_name,
                        const MiniRtcNativeVideoFrame *native_frame) {
+        const int fps = capture_target_fps_.load(std::memory_order_relaxed);
         bool from_secure_desktop = false;
 #ifdef _WIN32
         from_secure_desktop =
@@ -734,6 +735,42 @@ void SessionDeviceManager::PushAudio(const std::string& remote_id,
   }
 }
 
+void SessionDeviceManager::SetControllerTargetFps(const std::string& remote_id,
+                                                  int fps) {
+  const int normalized = fps == 30 ? 30 : (fps >= 90 ? 90 : 60);
+  int max_fps = normalized;
+  {
+    std::lock_guard<std::mutex> lock(controller_fps_mutex_);
+    controller_target_fps_[remote_id] = normalized;
+    for (const auto& entry : controller_target_fps_) {
+      if (entry.second > max_fps) max_fps = entry.second;
+    }
+  }
+  const int prev = capture_target_fps_.exchange(max_fps, std::memory_order_relaxed);
+  if (prev != max_fps) {
+    capture_fps_dirty_.store(true, std::memory_order_relaxed);
+  }
+}
+
+void SessionDeviceManager::ClearControllerTargetFps(
+    const std::string& remote_id) {
+  int max_fps = 90;
+  {
+    std::lock_guard<std::mutex> lock(controller_fps_mutex_);
+    controller_target_fps_.erase(remote_id);
+    if (!controller_target_fps_.empty()) {
+      max_fps = 30;
+      for (const auto& entry : controller_target_fps_) {
+        if (entry.second > max_fps) max_fps = entry.second;
+      }
+    }
+  }
+  const int prev = capture_target_fps_.exchange(max_fps, std::memory_order_relaxed);
+  if (prev != max_fps) {
+    capture_fps_dirty_.store(true, std::memory_order_relaxed);
+  }
+}
+
 void SessionDeviceManager::UpdateInteractions() {
   // Restore the previous session's modes and apply the new controller's saved
   // selections before starting capture or allowing an early input return.
@@ -786,6 +823,12 @@ void SessionDeviceManager::UpdateInteractions() {
     if (auto* windows = dynamic_cast<ScreenCapturerWin*>(screen_capturer_)) {
       cursor_capture_dirty_.store(false, std::memory_order_relaxed);
       windows->SetCursorCapture(ShouldCaptureCursor());
+    }
+  }
+  if (screen_capturer_ &&
+      capture_fps_dirty_.exchange(false, std::memory_order_relaxed)) {
+    if (auto* windows = dynamic_cast<ScreenCapturerWin*>(screen_capturer_)) {
+      windows->SetTargetFps(capture_target_fps_.load(std::memory_order_relaxed));
     }
   }
 #endif

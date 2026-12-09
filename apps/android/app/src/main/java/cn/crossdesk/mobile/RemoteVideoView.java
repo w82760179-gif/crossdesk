@@ -456,9 +456,9 @@ final class RemoteVideoView extends FrameLayout implements SurfaceHolder.Callbac
             canvas.clipRect(viewport.left(),viewport.top(),viewport.left()+viewport.width(),viewport.top()+viewport.height());
             canvas.translate(viewport.left()+x*viewport.width(),viewport.top()+y*viewport.height());
             if(host.bitmap!=null){
-                float scale=(viewport.width()/host.desktopWidth)*0.68f;
-                float minBoxPx=17f*density;
-                float maxBoxPx=25.5f*density;
+                float scale=(viewport.width()/host.desktopWidth)*0.82f;
+                float minBoxPx=20.4f*density;
+                float maxBoxPx=30.6f*density;
                 float bitmapMax=Math.max(host.bitmap.getWidth(),host.bitmap.getHeight());
                 if(bitmapMax>0f){
                     float drawn=bitmapMax*scale;
@@ -471,7 +471,7 @@ final class RemoteVideoView extends FrameLayout implements SurfaceHolder.Callbac
                 canvas.drawBitmap(host.bitmap,null,cursorDst,paint);
                 canvas.restoreToCount(saved); return;
             }
-            canvas.scale(density*0.76f,density*0.76f);
+            canvas.scale(density*0.91f,density*0.91f);
             if(host.shape==7){
                 paint.setStyle(Paint.Style.STROKE);paint.setStrokeWidth(1.6f);paint.setColor(Color.BLACK);
                 canvas.drawLine(0,-8,0,8,paint);canvas.drawLine(-3,-8,3,-8,paint);canvas.drawLine(-3,8,3,8,paint);

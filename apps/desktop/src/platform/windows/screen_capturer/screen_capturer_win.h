@@ -46,6 +46,7 @@ class ScreenCapturerWin : public ScreenCapturer {
   void SetCursorCapture(bool enabled) {
     show_cursor_.store(enabled, std::memory_order_relaxed);
   }
+  void SetTargetFps(int fps);
 
   int Pause(int monitor_index) override;
   int Resume(int monitor_index) override;
@@ -87,7 +88,7 @@ class ScreenCapturerWin : public ScreenCapturer {
   ULONGLONG next_native_cursor_retry_ = 0;
   PrivacyController* privacy_ = nullptr;
   void NotifyPrivacyCapture(bool running);
-  int fps_ = 60;
+  std::atomic<int> fps_{60};
   cb_desktop_data cb_;
   cb_desktop_data cb_orig_;
 

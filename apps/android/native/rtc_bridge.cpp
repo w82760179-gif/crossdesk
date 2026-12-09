@@ -104,6 +104,10 @@ struct Session {
     if (controller && !stopping && !data.empty())
       MiniRtcSendReliableDataFrame(controller, data.data(), data.size(), stream);
   }
+  void SendUnreliable(const char* stream, const std::string& data) {
+    if (controller && !stopping && !data.empty())
+      MiniRtcSendDataFrame(controller, data.data(), data.size(), stream);
+  }
   void Surface(JNIEnv* env, jobject surface) {
     std::lock_guard<std::mutex> lock(render_mutex);
     ++video_generation;
@@ -428,7 +432,8 @@ extern "C" JNIEXPORT void JNICALL JNI_METHOD(nPointer)(
     const unsigned bit = 1u << ((flag - 1) / 2);
     if (flag & 1) s->pressed_buttons |= bit; else s->pressed_buttons &= ~bit;
   }
-  s->Send(kMouseStream, action.to_json());
+  if (flag == 0) s->SendUnreliable(kDataStream, action.to_json());
+  else s->Send(kMouseStream, action.to_json());
 }
 extern "C" JNIEXPORT void JNICALL JNI_METHOD(nTouch)(
     JNIEnv* env, jclass, jlong handle, jintArray ids, jintArray phases,

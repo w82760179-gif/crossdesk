@@ -50,6 +50,8 @@ public:
   void OnControllerConnectionsChanged() {
     cursor_capture_dirty_.store(true, std::memory_order_relaxed);
   }
+  void SetControllerTargetFps(const std::string& remote_id, int fps);
+  void ClearControllerTargetFps(const std::string& remote_id);
   void WakeDisplayForRemoteSession() {
     ScreenSharingPower::WakeDisplay();
 #ifdef _WIN32
@@ -161,6 +163,10 @@ private:
 #endif
   ScreenSharingPower screen_sharing_power_;
   std::atomic<bool> cursor_capture_dirty_{true};
+  std::mutex controller_fps_mutex_;
+  std::unordered_map<std::string, int> controller_target_fps_;
+  std::atomic<int> capture_target_fps_{90};
+  std::atomic<bool> capture_fps_dirty_{false};
   SpeakerCaptureController speaker_capture_;
   DeviceControllerFactory *device_controller_factory_ = nullptr;
   MouseController *mouse_controller_ = nullptr;

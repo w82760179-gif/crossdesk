@@ -209,6 +209,7 @@ void GuiRuntime::HandleServerControllerDisconnected(
         !(managed_host_frontend_ && remote_id.rfind("lan/", 0) != 0));
     devices_.CancelRemoteTouch();
     remote_input_.Disconnect(remote_id);
+    devices_.ClearControllerTargetFps(remote_id);
     devices_.OnControllerConnectionsChanged();
     connection_host_names_.erase(remote_id);
     codec_status_controllers_.erase(remote_id);

@@ -219,13 +219,18 @@ void PeerEventHandler::OnReceiveDataBuffer(
     // Apply encoder quality to this controller only; other controllers retain
     // their own demand. MiniRTC owns per-peer video/audio pause state.
     if (!previous || subscription->IsNewerThan(*previous)) {
-      if (subscription->fps > 0)
+      if (subscription->fps > 0) {
         accepted = MiniRtcUpdateVideoSettings(
                        bound_peer, wire_id.data(), wire_id.size(),
                        static_cast<MiniRtcVideoQuality>(subscription->quality),
                        subscription->frame_rate,
                        static_cast<MiniRtcVideoDegradationPreference>(
                            subscription->EncoderPreference())) == 0;
+        if (accepted) {
+          runtime->devices_.SetControllerTargetFps(remote_id,
+                                                   subscription->frame_rate);
+        }
+      }
       if (accepted && (!previous || previous->max_bitrate_bps.value_or(0) !=
                                        subscription->max_bitrate_bps.value_or(0)))
         accepted = MiniRtcUpdateVideoBitrateLimit(
@@ -361,6 +366,7 @@ void PeerEventHandler::OnReceiveDataBuffer(
             static_cast<MiniRtcVideoQuality>(settings.quality), settings.frame_rate,
             static_cast<MiniRtcVideoDegradationPreference>(settings.preference)) == 0;
     if (remote_action.vs.accepted) {
+      runtime->devices_.SetControllerTargetFps(remote_id, settings.frame_rate);
       uint32_t relay_cap = 0;
       {
         std::shared_lock lock(runtime->connection_status_mutex_);

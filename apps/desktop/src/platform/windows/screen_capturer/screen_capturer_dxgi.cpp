@@ -53,7 +53,7 @@ ScreenCapturerDxgi::~ScreenCapturerDxgi() {
 }
 
 int ScreenCapturerDxgi::Init(const int fps, cb_desktop_data cb) {
-  fps_ = fps;
+  fps_.store(fps, std::memory_order_relaxed);
   callback_ = cb;
   if (!callback_) {
     LOG_ERROR("DXGI: callback is null");
@@ -560,9 +560,10 @@ void ScreenCapturerDxgi::CaptureLoop() {
   ScopedWindowsPhysicalCoordinates physical_coordinates;
   CursorFrameCompositor cursor_compositor;
   Nv12SlicePool nv12_pool;
-  const int timeout_ms = (std::max)(1, 1000 / (std::max)(1, fps_));
-  const auto frame_interval =
-      std::chrono::nanoseconds(std::chrono::seconds(1)) / (std::max)(1, fps_);
+  int active_fps = (std::max)(1, fps_.load(std::memory_order_relaxed));
+  int timeout_ms = (std::max)(1, 1000 / active_fps);
+  auto frame_interval =
+      std::chrono::nanoseconds(std::chrono::seconds(1)) / active_fps;
   auto next_frame_deadline = std::chrono::steady_clock::now() + frame_interval;
   const auto advance_deadline = [&] {
     const auto done = std::chrono::steady_clock::now();
@@ -580,6 +581,14 @@ void ScreenCapturerDxgi::CaptureLoop() {
   unsigned acquire_failures = 0;
   auto cursor_revision = SharedDxgiCursorState().CursorVisibilityRevision();
   while (running_) {
+    const int desired_fps = (std::max)(1, fps_.load(std::memory_order_relaxed));
+    if (desired_fps != active_fps) {
+      active_fps = desired_fps;
+      timeout_ms = (std::max)(1, 1000 / active_fps);
+      frame_interval =
+          std::chrono::nanoseconds(std::chrono::seconds(1)) / active_fps;
+      next_frame_deadline = std::chrono::steady_clock::now() + frame_interval;
+    }
     if (paused_) {
       cached_frame_valid = false;
       std::this_thread::sleep_for(std::chrono::milliseconds(10));
