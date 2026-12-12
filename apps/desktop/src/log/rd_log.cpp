@@ -90,8 +90,14 @@ std::shared_ptr<spdlog::logger> get_logger() {
 
     // Reuse the same rotation set across restarts. Timestamped base names
     // give each launch its own backups and let the directory grow forever.
+    const auto filename = g_log_dir + "/" + g_logger_name + ".log";
     auto file_sink = std::make_shared<spdlog::sinks::rotating_file_sink_mt>(
-        g_log_dir + "/" + g_logger_name + ".log", 5 * 1024 * 1024, 3);
+#if defined(_WIN32) && defined(SPDLOG_WCHAR_FILENAMES)
+        std::filesystem::path(filename).wstring(),
+#else
+        filename,
+#endif
+        5 * 1024 * 1024, 3);
 
     std::vector<spdlog::sink_ptr> sinks;
 #if defined(__OHOS__)
@@ -113,7 +119,7 @@ std::shared_ptr<spdlog::logger> get_logger() {
     logger->info("Build identity: CrossDesk={} ({}) MiniRTC={} ({})",
                  identity.crossdesk_revision, identity.crossdesk_state,
                  identity.minirtc_revision, identity.minirtc_state);
-    SPDLOG_LOGGER_DEBUG(logger, "Log file: {}", file_sink->filename());
+    SPDLOG_LOGGER_DEBUG(logger, "Log file: {}", filename);
     g_logger = std::move(logger);
   });
 

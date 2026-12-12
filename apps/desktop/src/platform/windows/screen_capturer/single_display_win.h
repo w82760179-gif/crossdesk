@@ -19,7 +19,7 @@
 namespace crossdesk {
 
 // Only the capture owner may request a tablet session. The independent helper
-// holds the display lease until both original layouts have been restored.
+// holds the display lease until the original live layout has been restored.
 class WindowsSingleDisplayGuard {
  public:
   static bool ExclusiveDesktopActive() {
@@ -160,34 +160,49 @@ class WindowsSingleDisplayGuard {
     HANDLE lease = AcquireLease();
     if (!lease) return 1;
     // Process exit releases the lease on every return path.
-    Layout active, database;
-    if (!active.Read(QDC_ONLY_ACTIVE_PATHS) || !database.Read(QDC_DATABASE_CURRENT) ||
-        std::all_of(active.paths.begin(), active.paths.end(), IsMttVdd) ||
-        !active.Validate() || !database.Validate()) return 1;
+    Layout active;
+    if (!active.Read(QDC_ONLY_ACTIVE_PATHS) || !active.Validate()) return 1;
+    // A previous helper may have been killed during shutdown. Older versions
+    // also persisted the virtual-only layout. Do not refuse every login in
+    // this state: the lease is ours and the output can be reused.
+    const bool inherited = active.paths.size() == 1 && IsMttVdd(active.paths[0]);
+    if (inherited)
+      LOG_WARN("Tablet display: taking over a pre-existing virtual-only desktop");
     const auto saved_physical_dpis = SnapshotPhysicalDpis(active.paths);
     if (WaitForMultipleObjects(2, signals, FALSE, 0) != WAIT_TIMEOUT) return 0;
     const bool applied = ApplyVirtualTopology(preferred_width, preferred_height);
-    if (!applied && active.Matches(QDC_ONLY_ACTIVE_PATHS) && database.Matches(QDC_DATABASE_CURRENT))
+    if (!applied && !inherited && active.Matches(QDC_ONLY_ACTIVE_PATHS))
       return 1;
     bool confirmed = false;
     for (unsigned i = 0; applied && i < 20; ++i) {
       if (WaitForMultipleObjects(2, signals, FALSE, 0) != WAIT_TIMEOUT) break;
-      if (ActiveVirtualSource(QDC_ONLY_ACTIVE_PATHS) && ActiveVirtualSource(QDC_DATABASE_CURRENT)) {
+      if (ActiveVirtualSource()) {
         confirmed = SetEvent(ready) != FALSE;
         break;
       }
       Sleep(100);
     }
     if (confirmed) WaitForMultipleObjects(2, signals, FALSE, INFINITE);
-    // Applying the saved configuration also changes the live layout. Always
-    // restore it first, then put the user's transient desktop back on top.
+    // Never save or replay a stale database snapshot. Windows can switch
+    // databases on HDMI hotplug, and our changes are session-only.
+    if (inherited) {
+      Layout saved;
+      if (saved.Read(QDC_DATABASE_CURRENT) &&
+          KeepPhysicalPaths(saved.paths, saved.modes) && saved.Validate()) {
+        active = std::move(saved);
+      } else if (RestoreBuiltInPanel()) {
+        LOG_WARN("Tablet display: recovered built-in panel from virtual-only desktop");
+        return 0;
+      } else {
+        LOG_WARN("Tablet display: no safe physical layout, retaining original output");
+      }
+    }
     for (unsigned i = 0;; ++i) {
-      if ((database.Matches(QDC_DATABASE_CURRENT) || database.Apply(true)) &&
-          (active.Matches(QDC_ONLY_ACTIVE_PATHS) || active.Apply(false))) {
+      if (active.Matches(QDC_ONLY_ACTIVE_PATHS) || active.Apply()) {
         Sleep(350);
-        if (active.Matches(QDC_ONLY_ACTIVE_PATHS) && database.Matches(QDC_DATABASE_CURRENT)) {
+        if (active.Matches(QDC_ONLY_ACTIVE_PATHS)) {
           RestorePhysicalDpis(saved_physical_dpis);
-          LOG_INFO("Tablet display: original active and saved layouts restored");
+          LOG_INFO("Tablet display: live layout restored");
           return 0;
         }
       }
@@ -202,7 +217,7 @@ class WindowsSingleDisplayGuard {
         Layout available;
         if (available.Read(QDC_ONLY_ACTIVE_PATHS) &&
             KeepPhysicalPaths(available.paths, available.modes) &&
-            available.Apply(false) && available.Matches(QDC_ONLY_ACTIVE_PATHS)) {
+            available.Apply() && available.Matches(QDC_ONLY_ACTIVE_PATHS)) {
           RestorePhysicalDpis(saved_physical_dpis);
           LOG_WARN("Tablet display: restored available physical outputs after monitor hotplug (preserved saved DB)");
           return 0;
@@ -473,7 +488,7 @@ class WindowsSingleDisplayGuard {
                               static_cast<UINT32>(modes.size()), modes.data(), kConfig | flags);
     }
     bool Validate() { return Set(SDC_VALIDATE) == ERROR_SUCCESS; }
-    bool Apply(bool persist) { return Set(SDC_APPLY | (persist ? SDC_SAVE_TO_DATABASE : 0)) == ERROR_SUCCESS; }
+    bool Apply() { return Set(SDC_APPLY) == ERROR_SUCCESS; }
 
     bool Matches(UINT32 query) const {
       Layout actual;
@@ -506,6 +521,30 @@ class WindowsSingleDisplayGuard {
     return a.targetInfo.id == b.targetInfo.id &&
            a.targetInfo.adapterId.HighPart == b.targetInfo.adapterId.HighPart &&
            a.targetInfo.adapterId.LowPart == b.targetInfo.adapterId.LowPart;
+  }
+  // A legacy virtual-only database has no usable monitor coordinates. Only
+  // choose a positively identified laptop panel, never an arbitrary external
+  // output. Let Windows choose its mode and keep the change temporary.
+  static bool RestoreBuiltInPanel() {
+    Layout all;
+    if (!all.Read(QDC_ALL_PATHS)) return false;
+    for (auto path : all.paths) {
+      const auto tech = path.targetInfo.outputTechnology;
+      if (!path.targetInfo.targetAvailable ||
+          (tech != DISPLAYCONFIG_OUTPUT_TECHNOLOGY_INTERNAL &&
+           tech != DISPLAYCONFIG_OUTPUT_TECHNOLOGY_DISPLAYPORT_EMBEDDED &&
+           tech != DISPLAYCONFIG_OUTPUT_TECHNOLOGY_LVDS) ||
+          IsMttVdd(path)) continue;
+      path.flags = DISPLAYCONFIG_PATH_ACTIVE;
+      path.sourceInfo.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
+      path.targetInfo.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
+      Layout panel{{path}, {}};
+      Layout now;
+      if (panel.Validate() && panel.Apply() && now.Read(QDC_ONLY_ACTIVE_PATHS) &&
+          now.paths.size() == 1 && SameTarget(now.paths.front(), path))
+        return true;
+    }
+    return false;
   }
   static bool MissingPhysicalTarget(const Layout& before) {
     Layout all;
@@ -579,7 +618,9 @@ class WindowsSingleDisplayGuard {
       exclusive = Layout{{*target}, {mode}};
       status = exclusive.Set(SDC_VALIDATE);
     }
-    if (status == ERROR_SUCCESS) status = exclusive.Set(SDC_APPLY | SDC_SAVE_TO_DATABASE);
+    // Shutdown can terminate the helper before cleanup. Never make this
+    // virtual-only desktop the next boot's saved display configuration.
+    if (status == ERROR_SUCCESS) status = exclusive.Set(SDC_APPLY);
     if (status != ERROR_SUCCESS) {
       LOG_WARN("Tablet display: SetDisplayConfig failed, status={}", status);
       return false;
@@ -623,8 +664,7 @@ class WindowsSingleDisplayGuard {
     }
     if (best_hz <= current.dmDisplayFrequency || best.dmSize == 0) return;
     best.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT | DM_BITSPERPEL | DM_DISPLAYFREQUENCY;
-    const LONG rc = ChangeDisplaySettingsExW(device.c_str(), &best, nullptr,
-                                             CDS_UPDATEREGISTRY, nullptr);
+    const LONG rc = ChangeDisplaySettingsExW(device.c_str(), &best, nullptr, 0, nullptr);
     if (rc == DISP_CHANGE_SUCCESSFUL) {
       LOG_INFO("Tablet display: promoted {}x{} refresh rate {} -> {} Hz",
                width, height, current.dmDisplayFrequency, best_hz);
