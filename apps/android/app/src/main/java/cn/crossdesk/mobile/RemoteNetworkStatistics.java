@@ -38,27 +38,18 @@ final class RemoteNetworkStatistics {
                 int[] p=performance;
                 s.append("目标   ").append(p[0]>0?p[0]+" FPS":"—")
                  .append("     新画面 / 缓存   ").append(p[1]).append(" / ").append(p[2])
-                 .append("
-转色提交   ").append(us(p[3])).append("     GPU   ").append(p[4]).append(" FPS")
-                 .append("
-送编 / 编出   ").append(p[5]).append(" / ").append(p[6]).append(" FPS")
-                 .append("
-编码   ").append(us(p[7])).append("     预计排队   ").append(p[8]<0?"—":p[8]+" ms")
-                 .append("
-每秒跳过 · 限帧 / 忙 / 排队 / 码控")
-                 .append("
-").append(p[9]).append("  /  ").append(p[10]).append("  /  ").append(p[11]).append("  /  ").append(p[12]);
+                 .append("\n转色提交   ").append(us(p[3])).append("     GPU   ").append(p[4]).append(" FPS")
+                 .append("\n送编 / 编出   ").append(p[5]).append(" / ").append(p[6]).append(" FPS")
+                 .append("\n编码   ").append(us(p[7])).append("     预计排队   ").append(p[8]<0?"—":p[8]+" ms")
+                 .append("\n每秒跳过 · 限帧 / 忙 / 排队 / 码控")
+                 .append("\n").append(p[9]).append("  /  ").append(p[10]).append("  /  ").append(p[11]).append("  /  ").append(p[12]);
             }else s.append("等待电脑端性能数据（需 2.2.0）");
             if(report!=null && report.receivedFps>=0){
-                s.append("
-收齐 / 解码   ").append(report.receivedFps).append(" / ").append(report.decodedFps)
-                 .append(" FPS
-解码   ").append(us(report.decodeUs));
+                s.append("\n收齐 / 解码   ").append(report.receivedFps).append(" / ").append(report.decodedFps)
+                 .append(" FPS\n解码   ").append(us(report.decodeUs));
             }
-            s.append("
-显示提交   ").append(fps).append(" FPS     屏幕   ").append(screenHz>0?Math.round(screenHz)+" Hz":"—")
-             .append("
-提交间隔 P95 / 最长   ").append(latency(p95Gap)).append(" / ").append(latency(maxGap));
+            s.append("\n显示提交   ").append(fps).append(" FPS     屏幕   ").append(screenHz>0?Math.round(screenHz)+" Hz":"—")
+             .append("\n提交间隔 P95 / 最长   ").append(latency(p95Gap)).append(" / ").append(latency(maxGap));
             return s.toString();
         }
         Snapshot(Report report,int fps,int width,int height,double latency,double rtt,String remoteEncoder,String localDecoder){this.report=report;this.fps=fps;this.width=width;this.height=height;this.latency=latency;this.rtt=rtt;this.remoteEncoder=remoteEncoder;this.localDecoder=localDecoder;}
