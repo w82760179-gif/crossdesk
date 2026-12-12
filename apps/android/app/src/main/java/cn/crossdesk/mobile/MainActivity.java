@@ -162,6 +162,17 @@ public final class MainActivity extends Activity implements NativeSession.Listen
         root.setFocusableInTouchMode(true);pageHost.show(canvas,motion);
         applySystemBars(dark);
     }
+    // Prefer an exact mode, then integer multiples, then the fastest
+    // available panel mode without changing the display resolution.
+    static float refreshScore(float hz,int fps){
+        if(hz<59f || fps<1)return Float.MAX_VALUE;
+        if(Math.abs(hz-fps)<1f)return 0f;
+        if(hz>fps && Math.abs(hz-Math.round(hz/fps)*fps)<1f)return hz;
+        return 10000f-hz;
+    }
+    private void matchSessionRefresh(){
+        if(video!=null && !isInPictureInPictureMode())applySystemBars(true);
+    }
     // Android 8–10 require system UI flags instead of WindowInsetsController.
     @SuppressWarnings("deprecation")
     private void applySystemBars(boolean dark){
@@ -176,11 +187,14 @@ public final class MainActivity extends Activity implements NativeSession.Listen
                         android.view.Display.Mode current=display.getMode();
                         for(android.view.Display.Mode m:display.getSupportedModes()){
                             if(current!=null&&(m.getPhysicalWidth()!=current.getPhysicalWidth()||m.getPhysicalHeight()!=current.getPhysicalHeight()))continue;
-                            if(m.getRefreshRate()>bestRate){bestRate=m.getRefreshRate();bestModeId=m.getModeId();}
+                            int fps=videoSettings.applied.frameRate;
+                            if(refreshScore(m.getRefreshRate(),fps)<refreshScore(bestRate,fps)){
+                                bestRate=m.getRefreshRate();bestModeId=m.getModeId();
+                            }
                         }
                     }
                 }catch(Throwable ignored){}
-                if(bestModeId!=0&&bestRate>=89f){lp.preferredDisplayModeId=bestModeId;lp.preferredRefreshRate=bestRate;}
+                if(bestModeId!=0&&bestRate>=59f){lp.preferredDisplayModeId=bestModeId;lp.preferredRefreshRate=bestRate;}
             }else{
                 lp.preferredDisplayModeId=0;lp.preferredRefreshRate=0f;
             }
@@ -420,7 +434,7 @@ public final class MainActivity extends Activity implements NativeSession.Listen
             public void mouse(){boolean relative=!preferences.getBoolean("relativeMouse",false);preferences.edit().putBoolean("relativeMouse",relative).apply();video.setRelative(relative);controls.setRelative(relative);}
             public void displayResolution(RemoteDisplayResolutions.Mode mode){updateDisplayResolution(mode);}
             public void virtualDisplayScale(int percent){requestVirtualDisplayScale(percent);}
-            public void videoSettings(int field,int value){RemoteVideoSettings.Values old=MainActivity.this.videoSettings.selection;updateVideoSettings(new RemoteVideoSettings.Values(field==0?value:old.quality,field==1?value:old.frameRate,field==2?value:old.preference));}
+            public void videoSettings(int field,int value){RemoteVideoSettings.Values old=MainActivity.this.videoSettings.selection;updateVideoSettings(old.change(field,value));}
         });controls.desktopInput=video;controls.setHostPlatform(hostPlatform);controls.setDisplayScalingAvailable(displayScalingAvailable);controls.setRelative(preferences.getBoolean("relativeMouse",false));controls.setFillScreen(fillScreen);controls.setCaptureMouse(captureMouse);controls.setTabletTouch(tabletTouch);controls.setMuted(muted);controls.videoSettings(videoSettings);controls.displayResolutions(displayResolutions,selectedDisplay);root.addView(controls,new LinearLayout.LayoutParams(-1,-1));getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         controls.attachMouseBar(canvas,new VirtualMouseBar(ui,video.mouseInput));
         privacyChanged();
@@ -817,6 +831,9 @@ public final class MainActivity extends Activity implements NativeSession.Listen
         cancelVideoSettingsTimeout();
         android.util.DisplayMetrics metrics=getResources().getDisplayMetrics();
         videoSettings=new RemoteVideoSettings(preferences.getInt("videoPreference",RemoteVideoSettings.DEFAULT_PREFERENCE),Math.max(metrics.widthPixels,metrics.heightPixels),preferences.getInt("videoQuality",-1),preferences.getInt("videoFrameRate",-1));
+        RemoteVideoSettings.Values saved=videoSettings.selection;
+        videoSettings.selection=videoSettings.applied=new RemoteVideoSettings.Values(
+            saved.quality,saved.frameRate,saved.preference,preferences.getInt("captureFlags220",1)&7);
     }
     private void updateVideoSettings(RemoteVideoSettings.Values value){
         if(!ready||session==null||!preferences.getBoolean("networkConsent",false))return;
@@ -881,7 +898,7 @@ public final class MainActivity extends Activity implements NativeSession.Listen
             return;
         }
         if(message.optInt("type",-1)==5){JSONObject service=message.optJSONObject("service_status");remoteServiceAvailable=service!=null&&service.optBoolean("available",false);return;}
-        if(message.optInt("type",-1)==12){if(!ready)return;videoSettings.receive(message);if(!videoSettings.pending){cancelVideoSettingsTimeout();if(!videoSettings.failed)preferences.edit().putInt("videoQuality",videoSettings.applied.quality).putInt("videoFrameRate",videoSettings.applied.frameRate).putInt("videoPreference",videoSettings.applied.preference).apply();}if(video!=null)video.targetFrameRate(videoSettings.applied.frameRate);if(controls!=null)controls.videoSettings(videoSettings);return;}
+        if(message.optInt("type",-1)==12){if(!ready)return;videoSettings.receive(message);if(!videoSettings.pending){cancelVideoSettingsTimeout();if(!videoSettings.failed)preferences.edit().putInt("videoQuality",videoSettings.applied.quality).putInt("videoFrameRate",videoSettings.applied.frameRate).putInt("videoPreference",videoSettings.applied.preference).putInt("captureFlags220",videoSettings.applied.flags).apply();}if(video!=null){video.targetFrameRate(videoSettings.applied.frameRate);matchSessionRefresh();}if(controls!=null)controls.videoSettings(videoSettings);return;}
         JSONObject info=message.optJSONObject("host_info");
         if(info!=null){
             hostPlatform=info.optString("platform","");JSONArray list=info.optJSONArray("displays");if(list!=null)displays=list;history.metadata(serverKey(),connectedRemote,info.optString("host_name",connectedRemote),hostPlatform);

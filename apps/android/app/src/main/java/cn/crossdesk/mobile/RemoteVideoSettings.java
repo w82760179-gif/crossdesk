@@ -11,11 +11,21 @@ final class RemoteVideoSettings {
         L10n.tr("始终保持较高分辨率，带宽不足时通过降低帧率来保证画面清晰度。"),
         L10n.tr("兼顾清晰度和流畅度，只在持续压力下逐步降低分辨率。")};}
     static final class Values {
-        final int quality,frameRate,preference;
-        Values(int quality,int frameRate,int preference){this.quality=quality;this.frameRate=frameRate;this.preference=preference;}
-        boolean valid(){return quality>=0&&quality<=2&&(frameRate==30||frameRate==60||frameRate==90)&&preference>=0&&preference<=2;}
+        final int quality,frameRate,preference,flags;
+        Values(int quality,int frameRate,int preference){this(quality,frameRate,preference,0);}
+        Values(int quality,int frameRate,int preference,int flags){
+            this.quality=quality;this.frameRate=frameRate;this.preference=preference;this.flags=flags;
+        }
+        Values change(int field,int value){
+            int mask=field>=3 && field<=5 ? 1<<(field-3) : 0;
+            int next=value==0 ? flags & ~mask : flags | mask;
+            if(field==2)next &= ~4;
+            return new Values(field==0?value:quality,field==1?value:frameRate,
+                              field==2?value:preference,next);
+        }
+        boolean valid(){return quality>=0&&quality<=2&&(frameRate==30||frameRate==60||frameRate==90)&&preference>=0&&preference<=2&&flags>=0&&flags<=7;}
         JSONObject status(long requestId,boolean accepted){
-            try{return new JSONObject().put("type",12).put("video_settings",new JSONObject().put("quality",quality).put("frame_rate",frameRate).put("preference",preference).put("request_id",requestId).put("accepted",accepted));}
+            try{return new JSONObject().put("type",12).put("video_settings",new JSONObject().put("quality",quality).put("frame_rate",frameRate).put("preference",preference).put("capture_flags",flags).put("request_id",requestId).put("accepted",accepted));}
             catch(org.json.JSONException impossible){throw new IllegalStateException(impossible);}
         }
     }
@@ -57,7 +67,7 @@ final class RemoteVideoSettings {
             long quality=settings.getLong("quality"),rate=settings.getLong("frame_rate"),preference=settings.getLong("preference");
             if(quality<0||quality>2||(rate!=30&&rate!=60&&rate!=90)||preference<0||preference>2)return;
             Object accepted=settings.opt("accepted");if(accepted!=null&&!(accepted instanceof Boolean))return;
-            receive(new Values((int)quality,(int)rate,(int)preference),settings.getLong("request_id"),Boolean.TRUE.equals(accepted));
+            receive(new Values((int)quality,(int)rate,(int)preference,settings.optInt("capture_flags",0)),settings.getLong("request_id"),Boolean.TRUE.equals(accepted));
         }catch(org.json.JSONException ignored){ }
     }
     void expire(long expiredId){if(pending&&expiredId==requestId){selection=applied;pending=false;failed=true;}}

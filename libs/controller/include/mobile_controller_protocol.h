@@ -27,10 +27,10 @@ inline std::string SecureAttentionMessage() {
   return action.to_json();
 }
 inline std::string VideoSettingsMessage(int quality, int frame_rate, int preference,
-                                        uint32_t request_id) {
+                                        uint32_t request_id, unsigned flags = 0) {
   RemoteAction action{};
   action.type = video_settings;
-  action.vs = {quality, frame_rate, preference, request_id, false};
+  action.vs = {quality, frame_rate, preference, request_id, false, flags};
   return action.to_json();
 }
 
@@ -47,6 +47,9 @@ inline nlohmann::json NetworkReport(const MiniRtcNetTrafficStats& stats, MiniRtc
     return nlohmann::json{{"inbound", in.bitrate}, {"outbound", out.bitrate}, {"loss", in.loss_rate}};
   };
   return {{"rtt", stats.rtt_ms}, {"mode", mode}, {"srtp", stats.srtp_active},
+    {"received_fps", stats.video_received_fps},
+    {"decoded_fps", stats.video_decoded_fps},
+    {"decode_us", stats.video_decode_us},
     {"decoder", std::string(stats.video_decoder, strnlen(stats.video_decoder, sizeof(stats.video_decoder)))},
     {"video", traffic(stats.video_inbound_stats, stats.video_outbound_stats)},
     {"audio", traffic(stats.audio_inbound_stats, stats.audio_outbound_stats)},

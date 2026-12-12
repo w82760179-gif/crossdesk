@@ -1,3 +1,4 @@
+#include "capture_cadence.h"
 #include "features/devices/session_device_manager.h"
 
 #include <SDL3/SDL_audio.h>
@@ -23,6 +24,7 @@
 #include <nlohmann/json.hpp>
 #include "interactive_desktop.h"
 #include "platform/windows/screen_capturer/screen_capturer_win.h"
+#include "platform/windows/screen_capturer/capture_performance.h"
 #include "service_host.h"
 #endif
 
@@ -30,7 +32,6 @@ namespace crossdesk {
 namespace {
 
 constexpr uint64_t kCaptureResumeKeyFrameGapMs = 500;
-constexpr auto kFrameDeadlineTolerance = std::chrono::milliseconds(1);
 #if defined(_WIN32) || defined(__OHOS__)
 constexpr auto kKeyboardCaptureRetryDelay = std::chrono::seconds(1);
 #endif
@@ -75,19 +76,7 @@ void SessionDeviceManager::SetNativeCursorPolicy(bool default_enabled, bool curr
 
 bool SessionDeviceManager::ShouldSendCapturedFrame(
     std::chrono::steady_clock::time_point now, int fps) {
-  const auto interval =
-      std::chrono::nanoseconds(std::chrono::seconds(1)) / (fps > 0 ? fps : 1);
-  if (next_frame_deadline_ == std::chrono::steady_clock::time_point{}) {
-    next_frame_deadline_ = now;
-  }
-  if (now + kFrameDeadlineTolerance < next_frame_deadline_) {
-    return false;
-  }
-  next_frame_deadline_ += interval;
-  if (next_frame_deadline_ <= now) {
-    next_frame_deadline_ = now + interval;
-  }
-  return true;
+  return AdmitDesktopFrame(now, fps, next_frame_deadline_, cadence_rate_);
 }
 
 void SessionDeviceManager::ResetCaptureMetrics() {
@@ -735,13 +724,24 @@ void SessionDeviceManager::PushAudio(const std::string& remote_id,
   }
 }
 
+void SessionDeviceManager::UpdateCaptureOptionsLocked() {
+#ifdef _WIN32
+  unsigned flags = capture_flags_.empty() ? 0u : 7u;
+  for (const auto& entry : capture_flags_) flags &= entry.second;
+  CapturePerformance::Get().gpu.store((flags & 1u) != 0);
+  CapturePerformance::Get().idle.store((flags & 2u) != 0);
+#endif
+}
+
 void SessionDeviceManager::SetControllerTargetFps(const std::string& remote_id,
-                                                  int fps) {
+                                                  int fps, unsigned flags) {
   const int normalized = fps == 30 ? 30 : (fps >= 90 ? 90 : 60);
   int max_fps = normalized;
   {
     std::lock_guard<std::mutex> lock(controller_fps_mutex_);
     controller_target_fps_[remote_id] = normalized;
+    capture_flags_[remote_id] = flags;
+    UpdateCaptureOptionsLocked();
     for (const auto& entry : controller_target_fps_) {
       if (entry.second > max_fps) max_fps = entry.second;
     }
@@ -758,6 +758,8 @@ void SessionDeviceManager::ClearControllerTargetFps(
   {
     std::lock_guard<std::mutex> lock(controller_fps_mutex_);
     controller_target_fps_.erase(remote_id);
+    capture_flags_.erase(remote_id);
+    UpdateCaptureOptionsLocked();
     if (!controller_target_fps_.empty()) {
       max_fps = 30;
       for (const auto& entry : controller_target_fps_) {

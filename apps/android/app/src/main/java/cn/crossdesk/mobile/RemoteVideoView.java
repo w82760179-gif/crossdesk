@@ -252,6 +252,8 @@ final class RemoteVideoView extends FrameLayout implements SurfaceHolder.Callbac
         return true;
     }
     private boolean touch(MotionEvent e) {
+        if(e.getActionMasked()==MotionEvent.ACTION_DOWN && !pictureInPicture)
+            requestUnbufferedDispatch(e);
         if (isHardwareMouse(e)) return hardwareMouse(e);
         if (tabletTouch && !relative && !pictureInPicture && !mouseInput.hasVirtualButton()) {
             return handleTabletTouch(e);

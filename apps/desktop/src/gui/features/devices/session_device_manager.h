@@ -50,7 +50,7 @@ public:
   void OnControllerConnectionsChanged() {
     cursor_capture_dirty_.store(true, std::memory_order_relaxed);
   }
-  void SetControllerTargetFps(const std::string& remote_id, int fps);
+  void SetControllerTargetFps(const std::string& remote_id, int fps, unsigned flags = 0);
   void ClearControllerTargetFps(const std::string& remote_id);
   void WakeDisplayForRemoteSession() {
     ScreenSharingPower::WakeDisplay();
@@ -165,6 +165,8 @@ private:
   std::atomic<bool> cursor_capture_dirty_{true};
   std::mutex controller_fps_mutex_;
   std::unordered_map<std::string, int> controller_target_fps_;
+  std::unordered_map<std::string, unsigned> capture_flags_;
+  void UpdateCaptureOptionsLocked();
   std::atomic<int> capture_target_fps_{90};
   std::atomic<bool> capture_fps_dirty_{false};
   SpeakerCaptureController speaker_capture_;
@@ -188,6 +190,7 @@ private:
   int service_mouse_x_ = 0, service_mouse_y_ = 0;
 #endif
   std::chrono::steady_clock::time_point last_frame_time_{};
+  int cadence_rate_ = 0;
   std::chrono::steady_clock::time_point next_frame_deadline_{};
   std::chrono::steady_clock::time_point next_capture_start_retry_{};
   std::mutex capture_metrics_mutex_;

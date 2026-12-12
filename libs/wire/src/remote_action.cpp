@@ -267,6 +267,8 @@ std::string RemoteAction::ToJson(const RemoteAction& action) {
       break;
     case ControlType::video_codec_status:
       object["video_codec"] = {{"encoder", action.vcs.encoder}};
+      if (action.video_performance.size() == 13)
+        object["perf_v1"] = action.video_performance;
       break;
     case ControlType::display_resolution:
     case ControlType::display_resolution_status: {
@@ -291,6 +293,8 @@ std::string RemoteAction::ToJson(const RemoteAction& action) {
                                   {"preference", action.vs.preference},
                                   {"request_id", action.vs.request_id},
                                   {"accepted", action.vs.accepted}};
+      if (action.vs.capture_flags)
+        object["video_settings"]["capture_flags"] = action.vs.capture_flags;
       break;
     case ControlType::open_display_scaling:
       break;
@@ -533,6 +537,18 @@ bool RemoteAction::FromJson(const std::string& json_string,
               return c < 32 || c > 126;
             })) return false;
         std::memcpy(output.vcs.encoder, encoder.c_str(), encoder.size() + 1);
+        if (object.contains("perf_v1")) {
+          const auto& perf = object.at("perf_v1");
+          if (perf.is_array() && perf.size() == 13) {
+            for (const auto& value : perf) {
+              if (!value.is_number_integer() || value < -1 || value > 60000000) {
+                output.video_performance.clear();
+                break;
+              }
+              output.video_performance.push_back(value.get<int>());
+            }
+          }
+        }
         break;
       }
       case ControlType::video_settings:
@@ -553,6 +569,11 @@ bool RemoteAction::FromJson(const std::string& json_string,
           return false;
         output.vs.request_id = request_id.get<uint32_t>();
         output.vs.accepted = settings.value("accepted", false);
+        if (settings.contains("capture_flags")) {
+          const auto& flags = settings.at("capture_flags");
+          if (!flags.is_number_integer() || flags < 0 || flags > 7) return false;
+          output.vs.capture_flags = flags.get<unsigned>();
+        }
         break;
       }
       case ControlType::open_display_scaling:

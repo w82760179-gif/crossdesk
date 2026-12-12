@@ -1,3 +1,6 @@
+#ifdef _WIN32
+#include "platform/windows/screen_capturer/capture_performance.h"
+#endif
 #include "runtime/peer_event_handler.h"
 
 #include <remote_action.h>
@@ -676,6 +679,15 @@ void PeerEventHandler::OnNetStatusReport(
       std::snprintf(action.vcs.encoder, sizeof(action.vcs.encoder), "%.*s",
                     static_cast<int>(sizeof(net_traffic_stats->video_encoder)),
                     net_traffic_stats->video_encoder);
+#ifdef _WIN32
+      const auto cap = CapturePerformance::Get().Snapshot();
+      const auto& net = *net_traffic_stats;
+      action.video_performance = {
+          cap.target, cap.fresh, cap.cached, cap.conversion_us, cap.gpu_frames,
+          net.video_submitted_fps, net.video_encoded_fps, net.video_encode_us,
+          net.video_pacer_ms, net.video_cadence_reject_fps, net.video_busy_fps,
+          net.video_pacer_reject_fps, net.video_rate_reject_fps};
+#endif
       const auto message = action.to_json();
       // Report only to this controller, after releasing the status lock.
       runtime->SendControllerData(remote_id, message.data(), message.size(),

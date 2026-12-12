@@ -192,10 +192,11 @@ struct PrivacyStatus {
 
 struct VideoSettings {
   int quality;     // 0: low, 1: medium, 2: high
-  int frame_rate;  // 30 or 60
+  int frame_rate;  // 30, 60 or 90
   int preference;  // 0: frame rate, 1: quality, 2: balanced
   uint32_t request_id;
   bool accepted;  // Only meaningful in video_settings_status.
+  unsigned capture_flags;  // bit 0: GPU, bit 1: idle repeats, bit 2: adaptive quality
 };
 
 struct VideoCodecStatus {
@@ -229,6 +230,7 @@ struct RemoteAction {
   };
 
   // Committed UTF-8 text. Kept outside the POD union for automatic ownership.
+  std::vector<int> video_performance;
   std::string text;
   // Optional host information extension, also returned with resolution status.
   std::vector<DisplayResolutionInfo> display_resolutions;

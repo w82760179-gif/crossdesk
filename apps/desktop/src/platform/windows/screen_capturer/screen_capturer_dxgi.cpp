@@ -1,4 +1,6 @@
 #include "screen_capturer_dxgi.h"
+#include "dxgi_video_processor.h"
+#include "capture_performance.h"
 
 #include <mmsystem.h>
 #include <display_stream_id.h>
@@ -576,6 +578,12 @@ void ScreenCapturerDxgi::CaptureLoop() {
   bool cached_cursor_embedded = false;
   bool cached_cursor_composited = false;
   int cached_monitor = -1;
+  dxgi_video::Converter gpu;
+  dxgi_video::Owned texture;
+  uint64_t gpu_generation = 0;
+  auto& metrics = CapturePerformance::Get();
+  auto last_change = std::chrono::steady_clock::now();
+  auto last_repeat = last_change;
   uint64_t cached_generation = 0;
   auto next_topology_check = std::chrono::steady_clock::now();
   unsigned acquire_failures = 0;
@@ -629,9 +637,15 @@ void ScreenCapturerDxgi::CaptureLoop() {
     }
 
     const int frame_monitor = monitor_index_.load();
-    const auto deliver_cached = [&] {
+    if (gpu_generation != duplication_generation_) {
+      texture.reset();
+      gpu = dxgi_video::Converter{};
+      gpu_generation = duplication_generation_;
+      last_change = now;
+    }
+    const auto deliver_cached = [&](bool pointer_event) {
       if (!cached_frame_valid || cached_generation != duplication_generation_ ||
-          cached_monitor != monitor_index_.load() || !callback_ || !nv12_frame_)
+          cached_monitor != monitor_index_.load() || !callback_ || (!texture && !nv12_frame_))
         return;
       // Recompose from the clean staging texture only while we actively
       // composite a software cursor on top of staging_, or once after
@@ -644,6 +658,20 @@ void ScreenCapturerDxgi::CaptureLoop() {
            cached_monitor >= static_cast<int>(display_info_list_.size()) ||
            SharedDxgiCursorState().ShouldDrawCursor(
                true, display_info_list_[cached_monitor].handle));
+      const auto tick = std::chrono::steady_clock::now();
+      if (pointer_event || wants_software_compose) last_change = tick;
+      // Reduce only identical timeout repeats, never pointer updates, new
+      // presents, or the first second after activity. Keep a 10 Hz heartbeat.
+      if (metrics.idle.load() && tick-last_change > std::chrono::seconds(1) &&
+          tick-last_repeat < std::chrono::milliseconds(100)) return;
+      last_repeat = tick;
+      if (texture && (wants_software_compose || !metrics.gpu.load())) {
+        // A GPU frame never populates CPU staging. Convert the matching
+        // retained desktop, never a stale texture from a previous frame.
+        gpu.Restore(d3d_context_.Get(), staging_.Get());
+        texture.reset();
+        cached_cursor_composited = true;
+      }
       if ((wants_software_compose || cached_cursor_composited) &&
           !ConvertFrame(cached_monitor, &cached_cursor_embedded,
                         &cached_cursor_composited, cursor_compositor,
@@ -655,8 +683,9 @@ void ScreenCapturerDxgi::CaptureLoop() {
       const auto stream_id = MakeDisplayStreamId(cached_monitor);
       capture_lock.unlock();
       CapturedCursorFrameScope cursor_scope(cached_cursor_embedded);
-      callback_(nv12_frame_, nv12_width_ * nv12_height_ * 3 / 2, nv12_width_,
-                nv12_height_, stream_id.c_str(), nullptr);
+      metrics.Record(active_fps,true,!!texture,0);
+      callback_(texture ? nullptr : nv12_frame_, nv12_width_ * nv12_height_ * 3 / 2, nv12_width_,
+                nv12_height_, stream_id.c_str(), texture ? &texture->desc : nullptr);
     };
     DXGI_OUTDUPL_FRAME_INFO frame_info{};
     Microsoft::WRL::ComPtr<IDXGIResource> desktop_resource;
@@ -675,7 +704,7 @@ void ScreenCapturerDxgi::CaptureLoop() {
     if (hr == DXGI_ERROR_WAIT_TIMEOUT) {
       // DXGI explicitly reports an unchanged desktop. Re-emit only a frame
       // successfully acquired for this monitor to keep delivering static frames.
-      deliver_cached();
+      deliver_cached(false);
       advance_deadline();
       continue;
     }
@@ -714,7 +743,7 @@ void ScreenCapturerDxgi::CaptureLoop() {
         ReleaseDuplication();
         next_topology_check = std::chrono::steady_clock::now();
       } else {
-        deliver_cached();
+        deliver_cached(true);
         advance_deadline();
       }
       continue;
@@ -752,13 +781,42 @@ void ScreenCapturerDxgi::CaptureLoop() {
       }
     }
 
-    d3d_context_->CopyResource(staging_.Get(), acquired_tex.Get());
-
+    last_change = std::chrono::steady_clock::now();
     bool cursor_embedded = false;
     bool cursor_composited = false;
-    const bool converted =
-        ConvertFrame(frame_monitor, &cursor_embedded, &cursor_composited,
-                     cursor_compositor, nv12_pool);
+    texture.reset();
+    if (metrics.gpu.load() &&
+        (rotation_ == DXGI_MODE_ROTATION_IDENTITY || rotation_ == DXGI_MODE_ROTATION_UNSPECIFIED) &&
+        frame_monitor >= 0 && frame_monitor < static_cast<int>(display_info_list_.size())) {
+      const auto& display = display_info_list_[frame_monitor];
+      CURSORINFO cursor{};
+      cursor.cbSize = sizeof(cursor);
+      if (GetCursorInfo(&cursor)) {
+        const bool visible = (cursor.flags & CURSOR_SHOWING) != 0;
+        const bool draw = SharedDxgiCursorState().ShouldDrawCursor(visible, display.handle);
+        if (!(show_cursor_.load() && draw)) {
+          cursor_embedded = visible && !draw &&
+              MonitorFromPoint(cursor.ptScreenPos, MONITOR_DEFAULTTONULL) == display.handle;
+          texture = gpu.Convert(d3d_device_.Get(),d3d_context_.Get(),acquired_tex.Get(),src_desc);
+        }
+      }
+    }
+    bool converted = !!texture;
+    if (converted) {
+      if (nv12_frame_ && (nv12_width_ != static_cast<int>(src_desc.Width) ||
+                          nv12_height_ != static_cast<int>(src_desc.Height))) {
+        delete[] nv12_frame_;
+        nv12_frame_ = nullptr;
+      }
+      nv12_width_ = src_desc.Width;
+      nv12_height_ = src_desc.Height;
+    } else {
+      d3d_context_->CopyResource(staging_.Get(), acquired_tex.Get());
+      converted = ConvertFrame(frame_monitor, &cursor_embedded, &cursor_composited,
+                               cursor_compositor, nv12_pool);
+    }
+    const auto conversion_us = std::chrono::duration_cast<std::chrono::microseconds>(
+        std::chrono::steady_clock::now()-last_change).count();
 
     const std::string stream_id = MakeDisplayStreamId(frame_monitor);
     cached_generation = duplication_generation_;
@@ -788,8 +846,9 @@ void ScreenCapturerDxgi::CaptureLoop() {
 
     if (converted && frame_monitor == monitor_index_.load() && callback_) {
       CapturedCursorFrameScope cursor_scope(cursor_embedded);
-      callback_(nv12_frame_, nv12_width_ * nv12_height_ * 3 / 2, nv12_width_,
-                nv12_height_, stream_id.c_str(), nullptr);
+      metrics.Record(active_fps,false,!!texture,conversion_us);
+      callback_(texture ? nullptr : nv12_frame_, nv12_width_ * nv12_height_ * 3 / 2, nv12_width_,
+                nv12_height_, stream_id.c_str(), texture ? &texture->desc : nullptr);
       cached_cursor_embedded = cursor_embedded;
       cached_cursor_composited = cursor_composited;
       cached_monitor = frame_monitor;

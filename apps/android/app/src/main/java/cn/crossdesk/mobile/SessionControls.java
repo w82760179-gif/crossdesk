@@ -263,7 +263,7 @@ final class SessionControls extends FrameLayout {
         if(transferLabel!=null){transferLabel.setText(transferStatus);transferLabel.setVisibility(transferStatus.isEmpty()?GONE:VISIBLE);}
         if(saveFileButton!=null)saveFileButton.setVisibility(hasReceivedFile?VISIBLE:GONE);
     }
-    private void closeMenu(){if(!settings.pending)settings.failed=false;if(!resolutions.pending)resolutions.failed=false;if(resolutionDialog!=null){resolutionDialog.dismiss();resolutionDialog=null;}if(virtualScaleDialog!=null){virtualScaleDialog.dismiss();virtualScaleDialog=null;}virtualScaleButton=null;resolutionButton=resolutionFeedback=null;if(menu!=null){removeView(menu);menu=null;menuScroll=null;}if(shield!=null){removeView(shield);shield=null;}videoFeedback=transferLabel=saveFileButton=null;privacyFeedback=privacyCaption=null;privacyButton=null;privacyIcon=null;trafficCells=null;trafficRows=null;networkDetails=null;networkPinButton=null;encryptionLock=encryptionOpen=null;settingRows.clear();orb.setContentDescription(L10n.tr("展开远程控制菜单"));positionMouse();}
+    private void closeMenu(){if(!settings.pending)settings.failed=false;if(!resolutions.pending)resolutions.failed=false;if(resolutionDialog!=null){resolutionDialog.dismiss();resolutionDialog=null;}if(virtualScaleDialog!=null){virtualScaleDialog.dismiss();virtualScaleDialog=null;}virtualScaleButton=null;resolutionButton=resolutionFeedback=null;if(menu!=null){removeView(menu);menu=null;menuScroll=null;}if(shield!=null){removeView(shield);shield=null;}videoFeedback=transferLabel=saveFileButton=null;privacyFeedback=privacyCaption=null;privacyButton=null;privacyIcon=null;performanceDetails=null;trafficCells=null;trafficRows=null;networkDetails=null;networkPinButton=null;encryptionLock=encryptionOpen=null;settingRows.clear();orb.setContentDescription(L10n.tr("展开远程控制菜单"));positionMouse();}
     private void openMenu(String page){actions.menuOpened();
         cancelMouseInput();
         closeMenu();menuPage=page;shield=new View(getContext());shield.setOnClickListener(v->closeMenu());addView(shield,new LayoutParams(-1,-1));
@@ -323,7 +323,14 @@ final class SessionControls extends FrameLayout {
             }
             settingRows.add(new SettingRow(body,0,L10n.tr("画面质量"),new String[]{L10n.tr("低"),L10n.tr("中"),L10n.tr("高")},new int[]{0,1,2}));ui.gap(body,12);
             settingRows.add(new SettingRow(body,1,L10n.tr("画面采集帧率"),new String[]{"30 fps","60 fps","90 fps"},new int[]{30,60,90}));ui.gap(body,12);
-            settingRows.add(new SettingRow(body,2,L10n.tr("画面偏好"),RemoteVideoSettings.preferences(),new int[]{0,1,2}));renderVideoSettings();
+            settingRows.add(new SettingRow(body,2,L10n.tr("画面偏好"),RemoteVideoSettings.preferences(),new int[]{0,1,2}));
+            ui.gap(body,12);ui.divider(body);
+            String[] options={"电脑 GPU 转色与直传（自动回退）","静止降帧（有变化时恢复）","动态画质（临时采用帧率优先）"};
+            for(int i=0;i<options.length;i++){
+                ui.gap(body,10);
+                settingRows.add(new SettingRow(body,i+3,options[i],new String[]{"关","开"},new int[]{0,1}));
+            }
+            renderVideoSettings();
             ui.gap(body,12);
             TextView scaleTitle=ui.text("画面覆盖模式",12,false);scaleTitle.setTextColor(SECONDARY);body.addView(scaleTitle);ui.gap(body,5);
             String[] scaleLabels={"适应比例","铺满全屏"};
@@ -382,7 +389,7 @@ final class SessionControls extends FrameLayout {
                 button.setLayoutParams(new LinearLayout.LayoutParams(0,ui.dp(28),1));
             }
         }
-        int selectionIndex(){int selected=field==0?settings.selection.quality:field==1?settings.selection.frameRate:settings.selection.preference;
+        int selectionIndex(){if(field>=3)return (settings.selection.flags>>(field-3))&1;int selected=field==0?settings.selection.quality:field==1?settings.selection.frameRate:(settings.selection.flags&4)!=0?0:settings.selection.preference;
             for(int i=0;i<values.length;i++)if(values[i]==selected)return i;return 0;
         }
         void render(){group.setSelection(selectionIndex());group.setOptionsEnabled(settings.supported);}
@@ -411,6 +418,13 @@ final class SessionControls extends FrameLayout {
         if(videoFeedback!=null){String feedback=settings.feedback();videoFeedback.setText(feedback);videoFeedback.setVisibility(feedback.isEmpty()?GONE:VISIBLE);}
         for(SettingRow row:settingRows)row.render();
     }
+    private TextView performanceDetails;
+    private boolean expandedPerformance;
+    private void updatePerformance(){
+        if(performanceDetails==null || !expandedPerformance)return;
+        android.view.Display display=getDisplay();
+        performanceDetails.setText(network.details(display==null?0f:display.getRefreshRate()));
+    }
     private void networkPage(LinearLayout body){
         trafficCells=new TextView[4][3];trafficRows=new LinearLayout[4];String[] names={L10n.tr("视频"),L10n.tr("音频"),L10n.tr("数据"),L10n.tr("合计")};
         LinearLayout heading=trafficRow(body,"",new TextView[3],false);((TextView)heading.getChildAt(1)).setText(L10n.tr("接收"));((TextView)heading.getChildAt(2)).setText(L10n.tr("发送"));((TextView)heading.getChildAt(3)).setText(L10n.tr("丢包率"));
@@ -423,6 +437,28 @@ final class SessionControls extends FrameLayout {
             TextView value=ui.text("—",12,false);value.setFontFeatureSettings("tnum");
             if(i>=6){value.setGravity(Gravity.END);value.setSingleLine();value.setEllipsize(android.text.TextUtils.TruncateAt.MARQUEE);value.setMarqueeRepeatLimit(-1);value.setSelected(true);LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(0,-2,1);p.leftMargin=ui.dp(8);row.addView(value,p);}else row.addView(value);
             networkDetails[i]=value;body.addView(row);if(i<titles.length-1)ui.gap(body,7);}
+        ui.gap(body,10);ui.divider(body);ui.gap(body,4);
+        TextView toggle=ui.text(expandedPerformance?"性能详情  ▴":"性能详情  ▾",13,true);
+        toggle.setGravity(Gravity.CENTER_VERTICAL);
+        toggle.setMinHeight(ui.dp(38));body.addView(toggle);
+        performanceDetails=ui.text("",12,false);
+        performanceDetails.setLineSpacing(ui.dp(4),1f);
+        performanceDetails.setFontFeatureSettings("tnum");
+        performanceDetails.setPadding(ui.dp(10),ui.dp(8),ui.dp(10),ui.dp(8));
+        performanceDetails.setBackground(ui.background(0x122E7ADB,8));
+        performanceDetails.setVisibility(expandedPerformance?VISIBLE:GONE);
+        body.addView(performanceDetails);
+        toggle.setOnClickListener(v->{
+            expandedPerformance=!expandedPerformance;
+            toggle.setText(expandedPerformance?"性能详情  ▴":"性能详情  ▾");
+            performanceDetails.setVisibility(expandedPerformance?VISIBLE:GONE);
+            updatePerformance();
+            if(menu!=null){
+                menu.getLayoutParams().height=panelHeight(getHeight());
+                menu.requestLayout();
+                menu.post(()->{if(menu!=null){positionMenu();if(expandedPerformance)menuScroll.smoothScrollTo(0,toggle.getTop());}});
+            }
+        });
         renderNetwork();
     }
     private LinearLayout trafficRow(LinearLayout body,String title,TextView[] cells,boolean total){
@@ -474,6 +510,7 @@ final class SessionControls extends FrameLayout {
     }
     private void renderNetwork(){
         renderNetworkHud();
+        updatePerformance();
         if(trafficCells==null)return;
         String[] names={L10n.tr("视频"),L10n.tr("音频"),L10n.tr("数据"),L10n.tr("合计")};
         for(int i=0;i<4;i++){

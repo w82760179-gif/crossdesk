@@ -61,8 +61,26 @@ final class NativeSession implements AutoCloseable {
     private volatile AudioPlayer audio;
     private final SessionDocuments documents;
     private boolean sendingFile;
+    private long lastFilePump;
+    private final java.util.concurrent.atomic.AtomicInteger inputPending=new java.util.concurrent.atomic.AtomicInteger();
+    private void enqueueOrdered(Runnable r){
+        inputPending.incrementAndGet();
+        RTC.execute(()->{try{r.run();}finally{inputPending.decrementAndGet();}});
+    }
     private final Runnable fileTick=new Runnable(){public void run(){
-        execute(()->{boolean sending=connected&&handle!=0&&nPumpFiles(handle);if(!closed)main.postDelayed(this,sending?10:1000);});
+        // A maintenance tick must not split coalesced motion or sit ahead
+        // of an input burst. Bound deferral so a held drag cannot starve files.
+        RTC.execute(()->{
+            if(closed)return;
+            long now=android.os.SystemClock.uptimeMillis();
+            if(inputPending.get()>0 && now-lastFilePump<45){
+                main.postDelayed(this,5);
+                return;
+            }
+            lastFilePump=now;
+            boolean sending=connected&&handle!=0&&nPumpFiles(handle);
+            if(!closed)main.postDelayed(this,sending?10:1000);
+        });
     }};
     private final RemoteNetworkStatistics networkStatistics=new RemoteNetworkStatistics();
     private final Runnable statisticsTick=new Runnable(){public void run(){
@@ -170,7 +188,7 @@ final class NativeSession implements AutoCloseable {
         Files.write(output.toPath(), pem.toString().getBytes(StandardCharsets.US_ASCII));
         return output;
     }
-    private final OrderedPointerQueue inputQueue = new OrderedPointerQueue(RTC,
+    private final OrderedPointerQueue inputQueue = new OrderedPointerQueue(this::enqueueOrdered,
         (x, y) -> { if (!closed && connected) nPointer(handle, x, y, 0, 0); },
         (ids, phases, xs, ys, count) -> { if (!closed && connected) nTouch(handle, ids, phases, xs, ys, count); },
         (idx, conn, btns, lt, rt, lx, ly, rx, ry) -> { if (!closed && connected) nGamepad(handle, idx, conn, btns, lt, rt, lx, ly, rx, ry); });
@@ -234,6 +252,7 @@ final class NativeSession implements AutoCloseable {
                 } else if (type == 4) {
                     if(event.optInt("type",-1)==14){
                         networkStatistics.receiveRemoteEncoder(event.getJSONObject("video_codec").getString("encoder"));
+                        networkStatistics.receivePerformance(event.optJSONArray("perf_v1"),RemoteNetworkStatistics.now());
                         return;
                     }
                     JSONObject info=event.optJSONObject("host_info");
@@ -279,7 +298,7 @@ final class NativeSession implements AutoCloseable {
     }
     void videoSettings(RemoteVideoSettings.Values settings,long requestId){
         if(!settings.valid()||requestId<0||requestId>0xffffffffL)return;
-        execute(()->{if(connected&&!nVideoSettings(handle,settings.quality,settings.frameRate,settings.preference,requestId))ui(()->listener.data(settings.status(requestId,false)));});
+        execute(()->{if(connected&&!nVideoSettings(handle,settings.quality,settings.frameRate,settings.preference,requestId,settings.flags))ui(()->listener.data(settings.status(requestId,false)));});
     }
     void displayResolution(RemoteDisplayResolutions.Request request){
         execute(()->{if(!connected||!nDisplayResolution(handle,request.displayId,request.displayKey,request.mode.width,request.mode.height,request.id))ui(()->listener.displayResolutionFailed(request.id));});
@@ -435,7 +454,7 @@ final class NativeSession implements AutoCloseable {
     private static native void nControl(long handle, int type, int value);
     private static native void nVirtualScale(long handle, int percent, int requestId);
     private static native boolean nDisplayResolution(long handle,int displayId,String displayKey,int width,int height,long requestId);
-    private static native boolean nVideoSettings(long handle,int quality,int frameRate,int preference,long requestId);
+    private static native boolean nVideoSettings(long handle,int quality,int frameRate,int preference,long requestId,int flags);
     private static native boolean nAnnouncementRequest(long handle,byte[] data);
     private static native boolean nPresenceRequest(long handle,byte[] data);
     private static native void nClipboard(long handle, byte[] data);
