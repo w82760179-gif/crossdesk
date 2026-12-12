@@ -3,17 +3,19 @@ import org.json.*;
 import org.junit.Test;
 import static org.junit.Assert.*;
 public class SessionPerformanceTest {
- @Test public void switchesAndRollback()throws Exception{
+ @Test public void ignoreLegacyCaptureOptions()throws Exception{
     RemoteVideoSettings st=new RemoteVideoSettings(1);
     st.setSupported(true);
-    for(int f=0;f<8;f++){
-      RemoteVideoSettings.Values v=new RemoteVideoSettings.Values(2,90,1,f);
-      long request=st.begin(v);st.receive(v.status(request,true));
-      assertEquals(f,st.applied.flags);
-      assertEquals(f^1,v.change(3,1-(f&1)).flags);
-      assertEquals(f&3,v.change(2,1).flags);
-      assertEquals(f,v.change(1,60).flags);
-      request=st.begin(v.change(1,60));st.expire(request);
+    for(int flags=0; flags<8; flags++){
+      RemoteVideoSettings.Values v=new RemoteVideoSettings.Values(2,90,1);
+      long request=st.begin(v);
+      JSONObject ack=v.status(request,true);
+      ack.getJSONObject("video_settings").put("capture_flags",flags);
+      st.receive(ack);
+      assertFalse(st.pending);
+      assertEquals(90,st.applied.frameRate);
+      assertFalse(st.applied.status(request,true).getJSONObject("video_settings").has("capture_flags"));
+      request=st.begin(new RemoteVideoSettings.Values(2,60,1));st.expire(request);
       assertEquals(90,st.selection.frameRate);
     }
  }

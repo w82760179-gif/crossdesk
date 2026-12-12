@@ -359,15 +359,16 @@ void PeerEventHandler::OnReceiveDataBuffer(
          source_id != kWebControlStream) ||
         !runtime->IsAuthorizedController(remote_id))
       return;
+    // Accept older clients, but acknowledge only the safe capture path.
+    remote_action.vs.capture_flags = 0;
     const auto& settings = remote_action.vs;
     remote_action.vs.accepted =
         MiniRtcUpdateVideoSettings(
             bound_peer, wire_id.data(), wire_id.size(),
             static_cast<MiniRtcVideoQuality>(settings.quality), settings.frame_rate,
-            static_cast<MiniRtcVideoDegradationPreference>(
-                (settings.capture_flags & 4u) ? 0 : settings.preference)) == 0;
+            static_cast<MiniRtcVideoDegradationPreference>(settings.preference)) == 0;
     if (remote_action.vs.accepted) {
-      runtime->devices_.SetControllerTargetFps(remote_id, settings.frame_rate, settings.capture_flags);
+      runtime->devices_.SetControllerTargetFps(remote_id, settings.frame_rate);
       uint32_t relay_cap = 0;
       {
         std::shared_lock lock(runtime->connection_status_mutex_);

@@ -323,14 +323,7 @@ final class SessionControls extends FrameLayout {
             }
             settingRows.add(new SettingRow(body,0,L10n.tr("画面质量"),new String[]{L10n.tr("低"),L10n.tr("中"),L10n.tr("高")},new int[]{0,1,2}));ui.gap(body,12);
             settingRows.add(new SettingRow(body,1,L10n.tr("画面采集帧率"),new String[]{"30 fps","60 fps","90 fps"},new int[]{30,60,90}));ui.gap(body,12);
-            settingRows.add(new SettingRow(body,2,L10n.tr("画面偏好"),RemoteVideoSettings.preferences(),new int[]{0,1,2}));
-            ui.gap(body,12);ui.divider(body);
-            String[] options={"电脑 GPU 转色与直传（自动回退）","静止降帧（有变化时恢复）","动态画质（临时采用帧率优先）"};
-            for(int i=0;i<options.length;i++){
-                ui.gap(body,10);
-                settingRows.add(new SettingRow(body,i+3,options[i],new String[]{"关","开"},new int[]{0,1}));
-            }
-            renderVideoSettings();
+            settingRows.add(new SettingRow(body,2,L10n.tr("画面偏好"),RemoteVideoSettings.preferences(),new int[]{0,1,2}));renderVideoSettings();
             ui.gap(body,12);
             TextView scaleTitle=ui.text("画面覆盖模式",12,false);scaleTitle.setTextColor(SECONDARY);body.addView(scaleTitle);ui.gap(body,5);
             String[] scaleLabels={"适应比例","铺满全屏"};
@@ -389,7 +382,7 @@ final class SessionControls extends FrameLayout {
                 button.setLayoutParams(new LinearLayout.LayoutParams(0,ui.dp(28),1));
             }
         }
-        int selectionIndex(){if(field>=3)return (settings.selection.flags>>(field-3))&1;int selected=field==0?settings.selection.quality:field==1?settings.selection.frameRate:(settings.selection.flags&4)!=0?0:settings.selection.preference;
+        int selectionIndex(){int selected=field==0?settings.selection.quality:field==1?settings.selection.frameRate:settings.selection.preference;
             for(int i=0;i<values.length;i++)if(values[i]==selected)return i;return 0;
         }
         void render(){group.setSelection(selectionIndex());group.setOptionsEnabled(settings.supported);}

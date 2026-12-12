@@ -393,12 +393,16 @@ extern "C" JNIEXPORT jlong JNICALL JNI_METHOD(nCreate)(
   } catch (const std::exception&) { return 0; }
 }
 extern "C" JNIEXPORT jboolean JNICALL JNI_METHOD(nConnect)(
-    JNIEnv* env, jclass, jlong handle, jstring identity, jstring remote, jstring password) {
+    JNIEnv* env, jclass, jlong handle, jstring identity, jstring remote, jstring password, jboolean software) {
   auto* s = From(handle);
   if (!s || s->controller) return false;
   s->controller_login = "C-" + String(env, identity);
   s->remote = String(env, remote);
   auto params = Parameters(s, true);
+  if (software) {
+    params.hardware_acceleration = false;
+    params.native_video_output = false;
+  }
   s->controller = MiniRtcCreatePeer(&params);
   if (!s->controller) return false;
   MiniRtcAddAudioStream(s->controller, kAudioStream);
@@ -529,10 +533,10 @@ extern "C" JNIEXPORT void JNICALL JNI_METHOD(nVirtualScale)(
   s->Send(kControlStream, action.to_json());
 }
 extern "C" JNIEXPORT jboolean JNICALL JNI_METHOD(nVideoSettings)(
-    JNIEnv*, jclass, jlong handle, jint quality, jint rate, jint preference, jlong request_id, jint flags) {
+    JNIEnv*, jclass, jlong handle, jint quality, jint rate, jint preference, jlong request_id) {
   auto* s = From(handle);
   if (!s || !s->controller || s->stopping || request_id < 0 || request_id > UINT32_MAX) return false;
-  const auto data = android_controller::VideoSettingsMessage(quality, rate, preference, static_cast<uint32_t>(request_id), static_cast<unsigned>(flags));
+  const auto data = android_controller::VideoSettingsMessage(quality, rate, preference, static_cast<uint32_t>(request_id));
   if (data.empty()) return false;
   return MiniRtcSendReliableDataFrame(s->controller, data.data(), data.size(), kControlStream) == 0;
 }

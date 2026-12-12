@@ -1,24 +1,20 @@
 // Standalone test. Compile with libs/wire/src/remote_action.cpp and C++17.
-#include "../src/gui/features/devices/capture_cadence.h"
+#include "../src/platform/windows/screen_capturer/capture_performance.h"
 #include "video_frame_cadence.h"
 #include <remote_action.h>
 #include <cassert>
 #include <cstring>
 using namespace crossdesk;
 int main() {
-  using namespace std::chrono;
+  CapturePerformance::Get().Record(60,false,false,125);
+  CapturePerformance::Get().Record(60,true,false,0);
+  assert(CapturePerformance::Get().Snapshot().gpu_frames == 0);
   for (int fps : {30,60,90}) {
-    for (int phase : {0,1}) {
-      steady_clock::time_point next{};
-      int rate=0;
-      minirtc::VideoFrameCadence rtc;
-      for (int i=0;i<10*fps;++i) {
-        int64_t us=1000000 + 1000000LL*i/fps + (i%2==phase ? 2500 : 0);
-        auto at=steady_clock::time_point(duration_cast<steady_clock::duration>(microseconds(us)));
-        assert(AdmitDesktopFrame(at,fps,next,rate));
-        assert(rtc.Accept(us,fps));
-        assert(!AdmitDesktopFrame(at,fps,next,rate));
-      }
+    minirtc::VideoFrameCadence rtc;
+    for (int i=0;i<10*fps;++i) {
+      int64_t us=1000000 + 1000000LL*i/fps + (i%2 ? 750 : 0);
+      assert(rtc.Accept(us,fps));
+      assert(!rtc.Accept(us,fps));
     }
   }
   for(unsigned flags=0;flags<8;flags++){

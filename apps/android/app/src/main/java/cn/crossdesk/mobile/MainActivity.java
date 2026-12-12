@@ -162,17 +162,6 @@ public final class MainActivity extends Activity implements NativeSession.Listen
         root.setFocusableInTouchMode(true);pageHost.show(canvas,motion);
         applySystemBars(dark);
     }
-    // Prefer an exact mode, then integer multiples, then the fastest
-    // available panel mode without changing the display resolution.
-    static float refreshScore(float hz,int fps){
-        if(hz<59f || fps<1)return Float.MAX_VALUE;
-        if(Math.abs(hz-fps)<1f)return 0f;
-        if(hz>fps && Math.abs(hz-Math.round(hz/fps)*fps)<1f)return hz;
-        return 10000f-hz;
-    }
-    private void matchSessionRefresh(){
-        if(video!=null && !isInPictureInPictureMode())applySystemBars(true);
-    }
     // Android 8–10 require system UI flags instead of WindowInsetsController.
     @SuppressWarnings("deprecation")
     private void applySystemBars(boolean dark){
@@ -187,14 +176,11 @@ public final class MainActivity extends Activity implements NativeSession.Listen
                         android.view.Display.Mode current=display.getMode();
                         for(android.view.Display.Mode m:display.getSupportedModes()){
                             if(current!=null&&(m.getPhysicalWidth()!=current.getPhysicalWidth()||m.getPhysicalHeight()!=current.getPhysicalHeight()))continue;
-                            int fps=videoSettings.applied.frameRate;
-                            if(refreshScore(m.getRefreshRate(),fps)<refreshScore(bestRate,fps)){
-                                bestRate=m.getRefreshRate();bestModeId=m.getModeId();
-                            }
+                            if(m.getRefreshRate()>bestRate){bestRate=m.getRefreshRate();bestModeId=m.getModeId();}
                         }
                     }
                 }catch(Throwable ignored){}
-                if(bestModeId!=0&&bestRate>=59f){lp.preferredDisplayModeId=bestModeId;lp.preferredRefreshRate=bestRate;}
+                if(bestModeId!=0&&bestRate>=89f){lp.preferredDisplayModeId=bestModeId;lp.preferredRefreshRate=bestRate;}
             }else{
                 lp.preferredDisplayModeId=0;lp.preferredRefreshRate=0f;
             }
@@ -434,7 +420,7 @@ public final class MainActivity extends Activity implements NativeSession.Listen
             public void mouse(){boolean relative=!preferences.getBoolean("relativeMouse",false);preferences.edit().putBoolean("relativeMouse",relative).apply();video.setRelative(relative);controls.setRelative(relative);}
             public void displayResolution(RemoteDisplayResolutions.Mode mode){updateDisplayResolution(mode);}
             public void virtualDisplayScale(int percent){requestVirtualDisplayScale(percent);}
-            public void videoSettings(int field,int value){RemoteVideoSettings.Values old=MainActivity.this.videoSettings.selection;updateVideoSettings(old.change(field,value));}
+            public void videoSettings(int field,int value){RemoteVideoSettings.Values old=MainActivity.this.videoSettings.selection;updateVideoSettings(new RemoteVideoSettings.Values(field==0?value:old.quality,field==1?value:old.frameRate,field==2?value:old.preference));}
         });controls.desktopInput=video;controls.setHostPlatform(hostPlatform);controls.setDisplayScalingAvailable(displayScalingAvailable);controls.setRelative(preferences.getBoolean("relativeMouse",false));controls.setFillScreen(fillScreen);controls.setCaptureMouse(captureMouse);controls.setTabletTouch(tabletTouch);controls.setMuted(muted);controls.videoSettings(videoSettings);controls.displayResolutions(displayResolutions,selectedDisplay);root.addView(controls,new LinearLayout.LayoutParams(-1,-1));getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         controls.attachMouseBar(canvas,new VirtualMouseBar(ui,video.mouseInput));
         privacyChanged();
@@ -478,6 +464,19 @@ public final class MainActivity extends Activity implements NativeSession.Listen
         LinearLayout direction=section(content,L10n.tr("屏幕方向"),MobileUi.SETTINGS_CARD_RADIUS);LinearLayout directionRow=row();directionRow.setPadding(dp(16),dp(10),dp(16),dp(10));directionRow.addView(text(L10n.tr("连接建立后锁定横屏"),16,false),new LinearLayout.LayoutParams(0,-2,1));
         Switch autoLandscape=new Switch(this);autoLandscape.setContentDescription(L10n.tr("连接建立后锁定横屏"));autoLandscape.setChecked(preferences.getBoolean("autoLandscape",false));autoLandscape.setOnCheckedChangeListener((button,checked)->preferences.edit().putBoolean("autoLandscape",checked).apply());directionRow.addView(autoLandscape);direction.addView(directionRow);
         footer(content,L10n.tr("默认关闭。开启后，手机连接时进入并保持横屏；关闭时跟随设备方向。平板和多窗口不受影响。"));
+        LinearLayout decoder=section(content,"",MobileUi.SETTINGS_CARD_RADIUS);
+        LinearLayout decoderRow=row();
+        decoderRow.setPadding(dp(16),dp(8),dp(16),dp(8));
+        String decoderLabel="兼容模式（软件解码）";
+        decoderRow.addView(text(decoderLabel,16,false),new LinearLayout.LayoutParams(0,-2,1));
+        Switch software=new Switch(this);
+        software.setContentDescription(decoderLabel);
+        software.setChecked(preferences.getBoolean("softwareDecode",false));
+        software.setOnCheckedChangeListener((button,checked)->
+            preferences.edit().putBoolean("softwareDecode",checked).apply());
+        decoderRow.addView(software);
+        decoder.addView(decoderRow);
+        footer(content,"画面持续冻结时可开启，下次连接生效。软件解码更耗电，建议选择 30 帧。");
         LinearLayout server=section(content,"",MobileUi.SETTINGS_CARD_RADIUS);LinearLayout fields=column();fields.setVisibility(View.GONE);boolean custom=!host.equals("api.crossdesk.cn")||port!=9099;
         link(server,L10n.tr("服务器"),custom?L10n.tr("自定义"):L10n.tr("默认"),()->fields.setVisibility(fields.getVisibility()==View.VISIBLE?View.GONE:View.VISIBLE));server.addView(fields);
         LinearLayout toggleRow=row();toggleRow.setPadding(dp(16),dp(8),dp(16),dp(8));toggleRow.addView(text(L10n.tr("使用自定义服务器"),16,false),new LinearLayout.LayoutParams(0,-2,1));Switch toggle=new Switch(this);toggle.setContentDescription(L10n.tr("使用自定义服务器"));toggle.setChecked(custom);toggleRow.addView(toggle);fields.addView(toggleRow);
@@ -831,9 +830,6 @@ public final class MainActivity extends Activity implements NativeSession.Listen
         cancelVideoSettingsTimeout();
         android.util.DisplayMetrics metrics=getResources().getDisplayMetrics();
         videoSettings=new RemoteVideoSettings(preferences.getInt("videoPreference",RemoteVideoSettings.DEFAULT_PREFERENCE),Math.max(metrics.widthPixels,metrics.heightPixels),preferences.getInt("videoQuality",-1),preferences.getInt("videoFrameRate",-1));
-        RemoteVideoSettings.Values saved=videoSettings.selection;
-        videoSettings.selection=videoSettings.applied=new RemoteVideoSettings.Values(
-            saved.quality,saved.frameRate,saved.preference,preferences.getInt("captureFlags220",1)&7);
     }
     private void updateVideoSettings(RemoteVideoSettings.Values value){
         if(!ready||session==null||!preferences.getBoolean("networkConsent",false))return;
@@ -898,7 +894,7 @@ public final class MainActivity extends Activity implements NativeSession.Listen
             return;
         }
         if(message.optInt("type",-1)==5){JSONObject service=message.optJSONObject("service_status");remoteServiceAvailable=service!=null&&service.optBoolean("available",false);return;}
-        if(message.optInt("type",-1)==12){if(!ready)return;videoSettings.receive(message);if(!videoSettings.pending){cancelVideoSettingsTimeout();if(!videoSettings.failed)preferences.edit().putInt("videoQuality",videoSettings.applied.quality).putInt("videoFrameRate",videoSettings.applied.frameRate).putInt("videoPreference",videoSettings.applied.preference).putInt("captureFlags220",videoSettings.applied.flags).apply();}if(video!=null){video.targetFrameRate(videoSettings.applied.frameRate);matchSessionRefresh();}if(controls!=null)controls.videoSettings(videoSettings);return;}
+        if(message.optInt("type",-1)==12){if(!ready)return;videoSettings.receive(message);if(!videoSettings.pending){cancelVideoSettingsTimeout();if(!videoSettings.failed)preferences.edit().putInt("videoQuality",videoSettings.applied.quality).putInt("videoFrameRate",videoSettings.applied.frameRate).putInt("videoPreference",videoSettings.applied.preference).apply();}if(video!=null)video.targetFrameRate(videoSettings.applied.frameRate);if(controls!=null)controls.videoSettings(videoSettings);return;}
         JSONObject info=message.optJSONObject("host_info");
         if(info!=null){
             hostPlatform=info.optString("platform","");JSONArray list=info.optJSONArray("displays");if(list!=null)displays=list;history.metadata(serverKey(),connectedRemote,info.optString("host_name",connectedRemote),hostPlatform);

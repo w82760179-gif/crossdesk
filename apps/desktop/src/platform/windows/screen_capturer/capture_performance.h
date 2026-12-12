@@ -9,7 +9,6 @@ namespace crossdesk {
 // One desktop capture loop per host. These counters intentionally do not
 // include the login desktop. Stop reporting a stale window after a switch.
 struct CapturePerformance {
-  std::atomic<bool> gpu{false}, idle{false};
   struct Report { int target=0, fresh=0, cached=0, conversion_us=-1, gpu_frames=0; };
   static CapturePerformance& Get() {
     static CapturePerformance value;
