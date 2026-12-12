@@ -1,5 +1,8 @@
 // Standalone Windows regression test. Run the real helper state machine with
 // a simulated CCD database. No calls to the machine's display configuration.
+#ifdef NDEBUG
+#undef NDEBUG
+#endif
 #include <Windows.h>
 #include <sddl.h>
 #include <cassert>
@@ -15,7 +18,8 @@ namespace sim {
 using Ids = std::vector<unsigned>;
 Ids live, saved, connected;
 bool ready, reboot, reject, persisted, promoted;
-int polls;
+bool busy;
+int polls, elapsed, restore_failures;
 struct Restart {};
 
 Ids& list(UINT32 q) {
@@ -55,6 +59,10 @@ LONG apply(UINT32 n, DISPLAYCONFIG_PATH_INFO* paths, UINT32,
   Ids ids;
   for (unsigned i=0; i<n; ++i) ids.push_back(paths[i].targetInfo.id);
   if (flags & SDC_SAVE_TO_DATABASE) persisted=true;
+  if ((flags & SDC_APPLY) && ids==Ids{2,1} && restore_failures>0) {
+    --restore_failures;
+    return ERROR_BAD_CONFIGURATION;
+  }
   if (reject && ids==Ids{15}) return ERROR_BAD_CONFIGURATION;
   if (flags & SDC_APPLY) {
     live=ids;
@@ -96,7 +104,7 @@ DWORD wait(DWORD, const HANDLE*, BOOL, DWORD ms) {
   if (reboot) throw Restart{};
   return WAIT_OBJECT_0+1;
 }
-void pause(DWORD) { assert(++polls<50); }
+void pause(DWORD ms) { elapsed+=ms; assert(++polls<50); }
 }
 #define GetDisplayConfigBufferSizes sim::sizes
 #define QueryDisplayConfig sim::query
@@ -109,10 +117,14 @@ void pause(DWORD) { assert(++polls<50); }
 #define WaitForMultipleObjects sim::wait
 #define SetEvent sim::signal
 #define Sleep sim::pause
-#define CreateMutexExW(...) reinterpret_cast<HANDLE>(1)
+#define CreateMutexExW(...) (sim::busy ? nullptr : reinterpret_cast<HANDLE>(1))
+#define ReleaseMutex(...) TRUE
+#define CloseHandle(...) TRUE
 #define WaitForSingleObject(...) WAIT_OBJECT_0
 #include "single_display_win.h"
 #undef CreateMutexExW
+#undef ReleaseMutex
+#undef CloseHandle
 #undef WaitForSingleObject
 #undef WaitForMultipleObjects
 #undef SetEvent
@@ -122,18 +134,33 @@ namespace sim {
 void run(const char* name, Ids initial, Ids db, Ids expected,
          bool power_loss=false, bool fail=false, Ids targets={1,2,15}) {
   live=initial; saved=db; connected=targets; reboot=power_loss; reject=fail;
-  ready=persisted=promoted=false; polls=0;
+  ready=persisted=promoted=false; polls=elapsed=0;
+  const bool reuse=fail && initial==Ids{15};
   try {
     int status=crossdesk::WindowsSingleDisplayGuard::RunDisplayHelper(
         nullptr,nullptr,nullptr,2016,1424);
-    assert(!reboot && status==(fail ? 1 : 0));
+    assert(!reboot && status==(fail && !reuse ? 1 : 0));
   } catch (Restart&) {
     assert(reboot);
     live=saved;
   }
-  assert(ready==!fail && promoted==!fail);
+  assert(ready==(!fail || reuse) && promoted==!fail);
   assert(!persisted && saved==db && live==expected);
   std::printf("PASS %s\n",name);
+}
+
+void idle_recovery() {
+  using Guard=crossdesk::WindowsSingleDisplayGuard;
+  live={15}; saved={2,1}; connected={1,2,15}; persisted=false;
+  Guard::CleanupIdleDisplay(false);
+  assert(live==Ids{15});
+  std::puts("PASS leave unowned virtual-only display alone");
+  busy=true;
+  assert(!Guard::CleanupIdleDisplay(true) && live==Ids{15});
+  std::puts("PASS leave active session alone");
+  busy=false;
+  assert(Guard::CleanupIdleDisplay(true) && live==saved && !persisted);
+  std::puts("PASS idle recovery after helper exit");
 }
 }
 int main() {
@@ -144,4 +171,11 @@ int main() {
   sim::run("legacy virtual-only boot",{15},{15},{1});
   sim::run("headless with no panel",{15},{15},{15},false,false,{15});
   sim::run("mode validation rejected",{2,1},{2,1},{2,1},false,true);
+  sim::idle_recovery();
+  sim::run("reuse live mode after rejection",{15},{2,1},{2,1},false,true);
+  sim::restore_failures=4;
+  sim::run("slow wake preserves both monitors",{2,1},{2,1},{2,1});
+  sim::restore_failures=100;
+  sim::run("persistent dual restore failure",{2,1},{2,1},{1});
+  assert(sim::elapsed<5000);
 }

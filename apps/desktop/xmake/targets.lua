@@ -226,6 +226,14 @@ function setup_targets()
         add_files("apps/desktop/tests/windows_mouse_controller_safety_test.cpp")
 
     if is_os("windows") then
+        target("windows_tablet_restart_test")
+            set_kind("binary")
+            set_default(false)
+            add_deps("rd_log")
+            add_includedirs("apps/desktop/src/platform/windows/screen_capturer")
+            add_files("apps/desktop/tests/windows_tablet_restart_test.cpp")
+            add_syslinks("user32", "advapi32")
+
         target("windows_keyboard_capturer_test")
             set_kind("binary")
             set_default(false)

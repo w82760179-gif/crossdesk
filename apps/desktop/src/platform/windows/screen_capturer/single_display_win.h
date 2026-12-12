@@ -123,6 +123,8 @@ class WindowsSingleDisplayGuard {
     if (!worker_.running() || (!worker_.ready() && now >= deadline_))
       return Fail("display helper did not become ready");
     if (!worker_.ready()) return false;
+    // Only reclaim a single virtual output that this host actually used.
+    check_orphan_ = true;
     if (!capture_display_.empty() && now < next_probe_) return true;
     next_probe_ = now + 500;
     const auto active = ActiveVirtualDisplayName();
@@ -161,16 +163,21 @@ class WindowsSingleDisplayGuard {
     if (!lease) return 1;
     // Process exit releases the lease on every return path.
     Layout active;
-    if (!active.Read(QDC_ONLY_ACTIVE_PATHS) || !active.Validate()) return 1;
+    if (!active.Read(QDC_ONLY_ACTIVE_PATHS)) return 1;
     // A previous helper may have been killed during shutdown. Older versions
     // also persisted the virtual-only layout. Do not refuse every login in
     // this state: the lease is ours and the output can be reused.
     const bool inherited = active.paths.size() == 1 && IsMttVdd(active.paths[0]);
+    if (!inherited && !active.Validate()) return 1;
     if (inherited)
       LOG_WARN("Tablet display: taking over a pre-existing virtual-only desktop");
     const auto saved_physical_dpis = SnapshotPhysicalDpis(active.paths);
     if (WaitForMultipleObjects(2, signals, FALSE, 0) != WAIT_TIMEOUT) return 0;
-    const bool applied = ApplyVirtualTopology(preferred_width, preferred_height);
+    bool applied = ApplyVirtualTopology(preferred_width, preferred_height);
+    if (!applied && inherited && ActiveVirtualSource()) {
+      LOG_WARN("Tablet display: mode change rejected, reusing verified exclusive output");
+      applied = true;
+    }
     if (!applied && !inherited && active.Matches(QDC_ONLY_ACTIVE_PATHS))
       return 1;
     bool confirmed = false;
@@ -206,11 +213,15 @@ class WindowsSingleDisplayGuard {
           return 0;
         }
       }
-      // Never run SDC_TOPOLOGY_EXTEND while all original physical monitors are
-      // still attached: temporary lock-screen denials or slow DPMS wakeups
-      // would otherwise scramble primary/secondary assignment and coordinates.
-      // Only fall back to available physical monitors when a monitor was
-      // genuinely unplugged, and never overwrite the saved display database.
+      // Recover visibility before the disconnect lock, but never switch away
+      // from a physical desktop just because its refresh rate differs.
+      if (i >= 5 && ActiveVirtualSource() && RestoreBuiltInPanel()) {
+        RestorePhysicalDpis(saved_physical_dpis);
+        LOG_WARN("Tablet display: restored internal panel after failed layout restore");
+        return 0;
+      }
+      // Extend only after a physical target was unplugged. Forcing extend
+      // during slow wakeups can change the primary monitor and its position.
       if (i >= 9 && MissingPhysicalTarget(active)) {
         SetDisplayConfig(0, nullptr, 0, nullptr, SDC_APPLY | SDC_TOPOLOGY_EXTEND);
         DetachLiveVirtual();
@@ -228,19 +239,36 @@ class WindowsSingleDisplayGuard {
     }
   }
 
-  static void RemoveIdleVirtualDisplay() {
-    std::vector<DISPLAYCONFIG_PATH_INFO> paths;
-    std::vector<DISPLAYCONFIG_MODE_INFO> modes;
-    if (!ReadTopology(QDC_ONLY_ACTIVE_PATHS, &paths, &modes)) return;
-    const auto active_paths = paths.size();
-    if (!KeepPhysicalPaths(paths, modes) || paths.size() == active_paths) return;
+  void RemoveIdleVirtualDisplay() {
+    if (Tracked()) return;
+    if (!CleanupIdleDisplay(check_orphan_)) return;
+    check_orphan_ = false;
+  }
+
+  // The idle poll runs after disconnect. The process handle may be gone
+  // even when the helper died before restoring the layout.
+  static bool CleanupIdleDisplay(bool owned) {
+    Layout before;
+    if (!before.Read(QDC_ONLY_ACTIVE_PATHS)) return false;
+    if (std::none_of(before.paths.begin(), before.paths.end(), IsMttVdd))
+      return true;
+    if (!owned && before.paths.size() == 1) return true;
     HANDLE lease = AcquireLease();
-    if (!lease) return;
-    // Re-read under the lease; a new session may have ended since the probe.
-    if (DetachLiveVirtual())
-      LOG_INFO("Tablet display: detached an idle virtual output");
+    if (!lease) return false;
+    bool done = false;
+    // Never steal a display from a session holding the cross-process lease.
+    if (owned && ActiveVirtualSource()) {
+      Layout saved;
+      done = saved.Read(QDC_DATABASE_CURRENT) &&
+             KeepPhysicalPaths(saved.paths, saved.modes) && saved.Validate() &&
+             saved.Apply() && saved.Matches(QDC_ONLY_ACTIVE_PATHS);
+      if (!done && ActiveVirtualSource()) done = RestoreBuiltInPanel();
+    } else {
+      done = DetachLiveVirtual();
+    }
     ReleaseMutex(lease);
     CloseHandle(lease);
+    return done;
   }
 
  private:
@@ -715,6 +743,7 @@ class WindowsSingleDisplayGuard {
   }
 
   TabletDisplayProcess worker_;
+  bool check_orphan_ = false;
   bool stopping_ = false;
   ULONGLONG next_probe_ = 0;
   ULONGLONG deadline_ = 0;
