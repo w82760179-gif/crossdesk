@@ -84,8 +84,9 @@ void ApplyAutoVirtualDpiIfNeeded(const std::string& cache_path,
 std::vector<DisplayInfo> EffectiveWindowsDisplayList(
     const std::vector<DisplayInfo> &list,
     const std::string &capture_display) {
-  if (!capture_display.empty() &&
-      (list.empty() || list[0].name != capture_display)) {
+  // Do not reuse pre-switch HMONITORs, even if Windows recycled the
+  // same display number. Re-resolve just the selected output by name.
+  if (!capture_display.empty()) {
     return {DisplayInfo(nullptr, capture_display, true, 0, 0, 1, 1)};
   }
   return list;
@@ -192,7 +193,9 @@ bool GuiRuntime::ApplyHostDisplayResolution(const DisplayResolutionChange &chang
     // windows_single_display_guard; never enqueue it into physical restoration.
     const auto effective = EffectiveWindowsDisplayList(
         displays, windows_single_display_guard.capture_display());
-    const bool ok = ApplyWindowsDisplayResolution(effective, change);
+    const bool ok = ApplyWindowsDisplayResolution(effective, change) &&
+        windows_single_display_guard.CommitSelectedMode(
+            change.resolution.width, change.resolution.height);
     if (ok) {
       windows_single_display_guard.SetPreferredMode(
           static_cast<UINT32>(change.resolution.width),
@@ -222,6 +225,11 @@ void GuiRuntime::RestoreHostDisplayResolutions(bool force) {
   const bool disconnected = epoch != handled_display_resolution_epoch_;
   handled_display_resolution_epoch_ = epoch;
 #ifdef _WIN32
+  if (disconnected) {
+    std::lock_guard lock(native_display_resolution_mutex);
+    windows_single_display_guard.ResetSessionFailure();
+    virtual_startup_retries.clear();
+  }
   if (display_resolution_restoration_.Empty() &&
       !windows_single_display_guard.Tracked())
     return;
@@ -374,7 +382,7 @@ bool GuiRuntime::HandleDisplayResolutionChanges() {
         }
       }
     }
-    std::lock_guard lock(native_display_resolution_mutex);
+    std::unique_lock lock(native_display_resolution_mutex);
     if (!windows_single_display_guard.Tracked()) {
       if (wait_for_preferences) return false;
       if (ValidDisplayResolution(preferred)) {
@@ -383,7 +391,16 @@ bool GuiRuntime::HandleDisplayResolutionChanges() {
             static_cast<UINT32>(preferred.height));
       }
     }
-    if (!windows_single_display_guard.Update()) return false;
+    const bool already_failed = windows_single_display_guard.SessionFailed();
+    if (!windows_single_display_guard.Update()) {
+      if (!already_failed && windows_single_display_guard.SessionFailed()) {
+        lock.unlock();
+        // Do not leave the controller operating a frozen frame or start
+        // capturing either physical monitor after an exclusive-output loss.
+        for (const auto& id : peers) CloseServerController(id);
+      }
+      return false;
+    }
     if (devices_.SetWindowsSessionDisplay(windows_single_display_guard.capture_display())) {
       selected_display_ = 0;
       last_display_resolutions_.clear();

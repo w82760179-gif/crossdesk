@@ -7,6 +7,7 @@
 #include "unattended_config.h"
 #include "shared_identity.h"
 #include "platform/windows/winrt_apartment.h"
+#include "platform/windows/screen_capturer/single_display_win.h"
 
 namespace crossdesk {
 
@@ -47,6 +48,7 @@ int GuiApplication::RunUnattended(void* stop_event) {
   // The transport and device controllers do not need a Slint window, an SDL
   // video driver, a tray icon, or a logged-in user's audio/clipboard session.
   if (!SDL_Init(SDL_INIT_EVENTS)) return 1;
+  WindowsSingleDisplayGuard::RecoverAtStartup();
   devices_.Initialize();
   local_host_ = std::make_shared<LocalHostChannel>(true);
   ULONGLONG last_status = 0;

@@ -106,6 +106,23 @@ DWORD wait(DWORD, const HANDLE*, BOOL, DWORD ms) {
 }
 void pause(DWORD ms) { elapsed+=ms; assert(++polls<50); }
 }
+namespace sim {
+std::vector<BYTE> recovery;
+LONG writeRecovery(HKEY,LPCWSTR,DWORD,DWORD,const BYTE* data,DWORD size) {
+  recovery.assign(data,data+size); return ERROR_SUCCESS;
+}
+LONG readRecovery(HKEY,LPCWSTR,LPCWSTR,DWORD,LPDWORD,void* data,DWORD* size) {
+  if (recovery.empty() || *size!=recovery.size()) return ERROR_FILE_NOT_FOUND;
+  std::memcpy(data,recovery.data(),*size);
+  return ERROR_SUCCESS;
+}
+}
+#define RegCreateKeyExW(...) ERROR_SUCCESS
+#define RegSetValueExW sim::writeRecovery
+#define RegGetValueW sim::readRecovery
+#define RegDeleteKeyValueW(...) (sim::recovery.clear(),ERROR_SUCCESS)
+#define RegFlushKey(...) ERROR_SUCCESS
+#define RegCloseKey(...) ERROR_SUCCESS
 #define GetDisplayConfigBufferSizes sim::sizes
 #define QueryDisplayConfig sim::query
 #define SetDisplayConfig sim::apply
@@ -121,7 +138,23 @@ void pause(DWORD ms) { elapsed+=ms; assert(++polls<50); }
 #define ReleaseMutex(...) TRUE
 #define CloseHandle(...) TRUE
 #define WaitForSingleObject(...) WAIT_OBJECT_0
+namespace sim {
+ULONGLONG tick = 10000;
+unsigned starts = 0;
+struct Worker {
+  bool active = false;
+  bool started() const { return active; }
+  bool running() const { return active; }
+  bool ready() const { return active; }
+  bool Start(UINT32, UINT32) { ++starts; active=true; return true; }
+  bool Stop(DWORD) { active=false; return true; }
+};
+}
+#define TabletDisplayProcess sim::Worker
+#define GetTickCount64() sim::tick
 #include "single_display_win.h"
+#undef GetTickCount64
+#undef TabletDisplayProcess
 #undef CreateMutexExW
 #undef ReleaseMutex
 #undef CloseHandle
@@ -143,9 +176,25 @@ void run(const char* name, Ids initial, Ids db, Ids expected,
   } catch (Restart&) {
     assert(reboot);
     live=saved;
+    if (!recovery.empty()) {
+      assert(live==Ids{15});
+      busy=true;
+      crossdesk::WindowsSingleDisplayGuard::RecoverAtStartup();
+      assert(live==Ids{15} && !recovery.empty());
+      busy=false;
+      crossdesk::WindowsSingleDisplayGuard::RecoverAtStartup();
+    }
   }
   assert(ready==(!fail || reuse) && promoted==!fail);
-  assert(!persisted && saved==db && live==expected);
+  if (restore_failures==0 && expected==db) {
+    assert(recovery.empty() && saved==db);
+    assert(persisted==(initial.size()==2 && initial==db && !fail));
+  }
+  if (expected!=db && initial.size()==2 && initial==db)
+    assert(saved==expected && recovery.empty());
+  if (initial.size()==1 || initial!=db || fail)
+    assert(!persisted && saved==db);
+  assert(live==expected);
   std::printf("PASS %s\n",name);
 }
 
@@ -164,7 +213,24 @@ void idle_recovery() {
 }
 }
 int main() {
+  {
+    crossdesk::WindowsSingleDisplayGuard guard;
+    sim::live={15};
+    assert(guard.Update());
+    sim::live={2,1};
+    for (int i=0; i<120; ++i) {
+      sim::tick+=500;
+      const bool ok=guard.Update();
+      assert(ok==(i<3));
+      assert(sim::starts==1);
+    }
+    guard.ResetSessionFailure();
+    sim::live={15};
+    assert(guard.Update() && sim::starts==2);
+    std::puts("PASS no relaunch after HDMI loss until a new session");
+  }
   sim::run("dual HDMI primary",{2,1},{2,1},{2,1});
+  sim::run("secondary HDMI restart",{1,2},{1,2},{1,2},true);
   sim::run("transient user layout",{1},{2,1},{1});
   sim::run("restart during exclusive capture",{2,1},{2,1},{2,1},true);
   sim::run("abandoned virtual session",{15},{2,1},{2,1});
