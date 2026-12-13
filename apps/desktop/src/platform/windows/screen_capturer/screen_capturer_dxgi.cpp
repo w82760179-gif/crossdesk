@@ -569,11 +569,13 @@ void ScreenCapturerDxgi::CaptureLoop() {
   const auto advance_deadline = [&] {
     const auto done = std::chrono::steady_clock::now();
     next_frame_deadline += frame_interval;
-    if (next_frame_deadline <= done) {
+    if (next_frame_deadline <= done ||
+        next_frame_deadline > done + frame_interval) {
       next_frame_deadline = done + frame_interval;
     }
   };
   bool cached_frame_valid = false;
+  bool pace_before_next_acquire = false;
   bool cached_cursor_embedded = false;
   bool cached_cursor_composited = false;
   int cached_monitor = -1;
@@ -589,11 +591,32 @@ void ScreenCapturerDxgi::CaptureLoop() {
       frame_interval =
           std::chrono::nanoseconds(std::chrono::seconds(1)) / active_fps;
       next_frame_deadline = std::chrono::steady_clock::now() + frame_interval;
+      pace_before_next_acquire = false;
     }
     if (paused_) {
       cached_frame_valid = false;
+      pace_before_next_acquire = false;
       std::this_thread::sleep_for(std::chrono::milliseconds(10));
       continue;
+    }
+    // Pace after real desktop presents so a 90 Hz display targeting 60 fps
+    // acquires the latest composited frame at uniform intervals without
+    // burning CPU NV12 conversions on frames MiniRTC cadence would drop.
+    // Never delay after idle cached repeats so input-to-present stays instant.
+    if (pace_before_next_acquire) {
+      pace_before_next_acquire = false;
+      const auto pace_target =
+          next_frame_deadline - std::chrono::milliseconds(1);
+      const auto max_step =
+          std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+              std::chrono::milliseconds(4));
+      while (running_ && !paused_) {
+        const auto now_pace = std::chrono::steady_clock::now();
+        if (now_pace >= pace_target) break;
+        const auto remaining = pace_target - now_pace;
+        std::this_thread::sleep_for((std::min)(remaining, max_step));
+      }
+      if (!running_ || paused_) continue;
     }
 
     // Duplication/staging textures belong to one monitor. Do not release or
@@ -715,7 +738,7 @@ void ScreenCapturerDxgi::CaptureLoop() {
         cached_frame_valid = false;
         ReleaseDuplication();
         next_topology_check = std::chrono::steady_clock::now();
-      } else {
+      } else if (std::chrono::steady_clock::now() >= next_frame_deadline) {
         deliver_cached();
         advance_deadline();
       }
@@ -801,6 +824,7 @@ void ScreenCapturerDxgi::CaptureLoop() {
       cached_monitor = frame_monitor;
       cached_frame_valid = true;
       advance_deadline();
+      pace_before_next_acquire = true;
     }
   }
 }

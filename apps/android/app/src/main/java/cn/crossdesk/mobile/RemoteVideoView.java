@@ -21,7 +21,11 @@ import android.widget.FrameLayout;
 @android.annotation.SuppressLint("ViewConstructor") // Constructed only with a live session, never from XML.
 final class RemoteVideoView extends FrameLayout implements SurfaceHolder.Callback {
     private final SurfaceView video;
+    private final FrameLayout cursorClip;
+    private final CursorSprite cursorSprite;
     private final Cursor cursor;
+    private float lastCursorViewportWidth;
+    private int cursorClipWidth, cursorClipHeight;
     private final NativeSession session;
     final RemoteMouseInput mouseInput;
     Runnable remoteFocusChanged;
@@ -45,7 +49,10 @@ final class RemoteVideoView extends FrameLayout implements SurfaceHolder.Callbac
     private boolean implicitPrimary;
     private boolean tapConsumed, directTap;
     void hostCursor(org.json.JSONObject state) {
-        if (host.update(state)) cursor.postInvalidateOnAnimation();
+        if (host.update(state)) {
+            updateCursorVisibility();
+            cursorSprite.invalidate();
+        }
     }
     boolean touchFromControls(View source, MotionEvent event) {
         source.getLocationOnScreen(controlsFrom); getLocationOnScreen(controlsTo);
@@ -80,7 +87,7 @@ final class RemoteVideoView extends FrameLayout implements SurfaceHolder.Callbac
     }
     void setPictureInPicture(boolean value) {
         if(pictureInPicture==value)return;
-        releaseMouse();if(value)releasePointerCaptureSafe();pictureInPicture=value;cursor.setVisibility(value?GONE:VISIBLE);fit();
+        releaseMouse();if(value)releasePointerCaptureSafe();pictureInPicture=value;cursor.setVisibility(value?GONE:VISIBLE);updateCursorVisibility();fit();
     }
     Rect pictureInPictureBounds() {
         Rect bounds=new Rect();video.getGlobalVisibleRect(bounds);return bounds;
@@ -98,6 +105,18 @@ final class RemoteVideoView extends FrameLayout implements SurfaceHolder.Callbac
         setFocusableInTouchMode(true);
         video = new SurfaceView(context); video.getHolder().addCallback(this);
         addView(video, new LayoutParams(1, 1, android.view.Gravity.CENTER));
+        cursorClip = new FrameLayout(context);
+        cursorClip.setClipChildren(true);
+        cursorClip.setClickable(false);
+        cursorClip.setFocusable(false);
+        cursorClip.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+        cursorClip.setVisibility(GONE);
+        cursorSprite = new CursorSprite(context);
+        cursorClip.addView(cursorSprite, new LayoutParams(
+            cursorSprite.boxPx, cursorSprite.boxPx,
+            android.view.Gravity.TOP | android.view.Gravity.LEFT));
+        addView(cursorClip, new LayoutParams(
+            1, 1, android.view.Gravity.TOP | android.view.Gravity.LEFT));
         cursor = new Cursor(context);
         // Keep input in container coordinates so transforms never move its hit area.
         addView(cursor, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
@@ -173,20 +192,47 @@ final class RemoteVideoView extends FrameLayout implements SurfaceHolder.Callbac
             video.setLayoutParams(new LayoutParams(active.baseWidth(),active.baseHeight(),android.view.Gravity.CENTER));
         applyViewport();
     }
+    private void updateCursorVisibility() {
+        RemoteViewport active = pictureInPicture ? pictureInPictureViewport : viewport;
+        boolean show = !pictureInPicture && host.visible && active.width() > 0 && active.height() > 0;
+        cursorClip.setVisibility(show ? VISIBLE : GONE);
+        if (show) positionCursorSprite();
+    }
+    private void positionCursorSprite() {
+        if (pictureInPicture || !host.visible) return;
+        RemoteViewport active = pictureInPicture ? pictureInPictureViewport : viewport;
+        if (active.width() <= 0 || active.height() <= 0) return;
+        cursorSprite.setTranslationX(x * active.width() - cursorSprite.centerPx);
+        cursorSprite.setTranslationY(y * active.height() - cursorSprite.centerPx);
+    }
     private void applyViewport() {
         // Transform the existing Surface without enlarging its decoder buffers.
         RemoteViewport active=pictureInPicture?pictureInPictureViewport:viewport;
         video.setScaleX(active.scale()); video.setScaleY(active.scale());
         video.setTranslationX(active.offsetX()); video.setTranslationY(active.offsetY());
         mouseInput.viewportWidth = active.width(); mouseInput.viewportHeight = active.height();
-        cursor.invalidate();
+        int clipW = Math.max(1, Math.round(active.width()));
+        int clipH = Math.max(1, Math.round(active.height()));
+        if (clipW != cursorClipWidth || clipH != cursorClipHeight) {
+            cursorClipWidth = clipW;
+            cursorClipHeight = clipH;
+            cursorClip.setLayoutParams(new LayoutParams(
+                clipW, clipH, android.view.Gravity.TOP | android.view.Gravity.LEFT));
+        }
+        cursorClip.setTranslationX(active.left());
+        cursorClip.setTranslationY(active.top());
+        if (Math.abs(active.width() - lastCursorViewportWidth) > 0.5f) {
+            lastCursorViewportWidth = active.width();
+            cursorSprite.invalidate();
+        }
+        updateCursorVisibility();
     }
     private void sendMouse(float x, float y, int flag, int wheel) {
         this.x = x; this.y = y;
         if((flag==1||flag==3||flag==5)&&remoteFocusChanged!=null)remoteFocusChanged.run();
         session.pointer(x,y,flag,wheel);
-        // Input callbacks already run on the UI thread. Coalesce redraws in this traversal.
-        cursor.invalidate();
+        // Move the small cursor sprite via RenderNode translation only (zero full-screen invalidate/onDraw).
+        if (host.visible && !pictureInPicture) positionCursorSprite();
     }
     @Override protected void onSizeChanged(int w,int h,int oldw,int oldh) { post(this::fit); }
     private void moveRelative(float dx, float dy) {
@@ -421,23 +467,11 @@ final class RemoteVideoView extends FrameLayout implements SurfaceHolder.Callbac
     }
     @Override protected void onDetachedFromWindow() { releasePointerCaptureSafe(); releaseMouse(); super.onDetachedFromWindow(); }
     private final class Cursor extends View {
-        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Path arrow = new Path();
-        private final Rect cursorDst = new Rect();
-        private final float density;
-        private final float arrowWidth = 12, arrowHeight = 15;
         Cursor(Context context) {
-            super(context); setClickable(true); setContentDescription(L10n.tr("远程桌面触控区域"));
-            density = context.getResources().getDisplayMetrics().density;
-            // Match the iOS RemoteCursorArrowShape in density-independent units.
-            arrow.moveTo(arrowWidth*.08f,arrowHeight*.04f);
-            arrow.lineTo(arrowWidth*.08f,arrowHeight*.78f);
-            arrow.lineTo(arrowWidth*.34f,arrowHeight*.60f);
-            arrow.lineTo(arrowWidth*.55f,arrowHeight*.94f);
-            arrow.lineTo(arrowWidth*.73f,arrowHeight*.84f);
-            arrow.lineTo(arrowWidth*.52f,arrowHeight*.51f);
-            arrow.lineTo(arrowWidth*.88f,arrowHeight*.49f);
-            arrow.close();
+            super(context);
+            setClickable(true);
+            setWillNotDraw(true);
+            setContentDescription(L10n.tr("远程桌面触控区域"));
         }
         @Override public android.view.PointerIcon onResolvePointerIcon(MotionEvent event,int index) {
             if (viewport.contains(event.getX(index),event.getY(index)))
@@ -451,13 +485,40 @@ final class RemoteVideoView extends FrameLayout implements SurfaceHolder.Callbac
         @Override public boolean onHoverEvent(MotionEvent e) {
             return isHardwareMouse(e) ? hardwareMouse(e) : super.onHoverEvent(e);
         }
+    }
+    private final class CursorSprite extends View {
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Path arrow = new Path();
+        private final Rect cursorDst = new Rect();
+        private final float density;
+        private final float arrowWidth = 12, arrowHeight = 15;
+        final int boxPx;
+        final float centerPx;
+        CursorSprite(Context context) {
+            super(context);
+            setClickable(false);
+            setFocusable(false);
+            setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+            density = context.getResources().getDisplayMetrics().density;
+            boxPx = Math.max(64, Math.round(68f * density));
+            centerPx = boxPx * 0.5f;
+            // Match the iOS RemoteCursorArrowShape in density-independent units.
+            arrow.moveTo(arrowWidth*.08f,arrowHeight*.04f);
+            arrow.lineTo(arrowWidth*.08f,arrowHeight*.78f);
+            arrow.lineTo(arrowWidth*.34f,arrowHeight*.60f);
+            arrow.lineTo(arrowWidth*.55f,arrowHeight*.94f);
+            arrow.lineTo(arrowWidth*.73f,arrowHeight*.84f);
+            arrow.lineTo(arrowWidth*.52f,arrowHeight*.51f);
+            arrow.lineTo(arrowWidth*.88f,arrowHeight*.49f);
+            arrow.close();
+        }
         @Override protected void onDraw(Canvas canvas) {
-            if (!host.visible) return;
+            if (!host.visible || pictureInPicture) return;
             int saved=canvas.save();
-            canvas.clipRect(viewport.left(),viewport.top(),viewport.left()+viewport.width(),viewport.top()+viewport.height());
-            canvas.translate(viewport.left()+x*viewport.width(),viewport.top()+y*viewport.height());
+            canvas.translate(centerPx,centerPx);
             if(host.bitmap!=null){
-                float scale=(viewport.width()/host.desktopWidth)*0.82f;
+                float vw=viewport.width();
+                float scale=(vw>0f&&host.desktopWidth>0?(vw/host.desktopWidth):density)*0.82f;
                 float minBoxPx=20.4f*density;
                 float maxBoxPx=30.6f*density;
                 float bitmapMax=Math.max(host.bitmap.getWidth(),host.bitmap.getHeight());

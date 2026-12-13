@@ -21,4 +21,39 @@ public class NetworkStatisticsTest {
         assertEquals(2,state.snapshot(10.3).fps);assertEquals(150,state.snapshot(10.3).latency,.0001);assertEquals("1920 × 1080",state.snapshot(10.3).resolution());assertEquals(1,state.snapshot(11).fps);assertEquals(0,state.snapshot(11.3).fps);assertTrue(Double.isNaN(state.snapshot(11.3).latency));
     }
 
+    @Test public void videoBurstsSurviveCleanReportsAndExpire()throws Exception{
+        RemoteNetworkStatistics state=new RemoteNetworkStatistics();
+        JSONObject bad=report(1,true,85).put("received_fps",45).put("decoded_fps",42);
+        bad.getJSONObject("video").put("loss",.025);
+        state.receive(new RemoteNetworkStatistics.Report(bad),10.1);
+        JSONObject clean=report(1,true,80);
+        clean.getJSONObject("video").put("loss",0);
+        state.receive(new RemoteNetworkStatistics.Report(clean),10.9);
+        assertTrue(state.snapshot(11).recent.contains("2.5%  45/42/0"));
+        assertTrue(state.snapshot(12).recent.contains("2.5%"));
+        assertTrue(state.snapshot(26).recent.isEmpty());
+        state.receive(new RemoteNetworkStatistics.Report(clean),27);
+        assertTrue(state.snapshot(27).recent.isEmpty());
+    }
+    @Test public void crossWindowGapAndReset()throws Exception{
+        RemoteNetworkStatistics state=new RemoteNetworkStatistics();
+        state.frame(1,30,800,600,10.98);
+        state.snapshot(11);
+        state.frame(2,80,800,600,11.08);
+        assertTrue(state.snapshot(12).recent.contains("100 ms"));
+        state.receive(new RemoteNetworkStatistics.Report(report(1,true,90)),12.1);
+        state.resetVideo();
+        state.frame(3,55,1920,1080,12.2);
+        RemoteNetworkStatistics.Snapshot after=state.snapshot(12.3);
+        assertNotNull(after.report);
+        assertTrue(after.recent.isEmpty());
+    }
+    @Test public void circularBufferKeepsNewestMeasurements(){
+        RemoteNetworkStatistics state=new RemoteNetworkStatistics();
+        for(int i=1;i<=500;i++)state.frame(i,i,800,600,1+i*.001);
+        RemoteNetworkStatistics.Snapshot s=state.snapshot(1.5);
+        assertEquals(240,s.fps);assertEquals(380.5,s.latency,.00001);
+        assertEquals(1,s.p95Gap,.00001);
+        assertEquals(0,state.snapshot(2.51).fps);
+    }
 }

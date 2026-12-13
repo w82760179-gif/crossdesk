@@ -246,30 +246,39 @@ void Video(const MiniRtcVideoFrame* frame, const char*, size_t,
 }
 void RenderVideo(Session* s, VideoPicture picture) {
   const auto w = picture.width, h = picture.height;
-  std::lock_guard<std::mutex> lock(s->render_mutex);
-  if (s->stopping || !s->window || picture.generation != s->video_generation) return;
-  const bool size_changed = s->width != w || s->height != h;
-  const bool renderer_changed = s->surface_picture.has_value() != picture.IsSurface();
-  if (picture.IsSurface()) {
-    if (picture.RenderSurface(s->window) != 0) return;
-    // Keep a consumed token to detach the codec before Surface destruction,
-    // monitor switching, or CPU rendering after a software fallback.
-    s->surface_picture = picture;
-  } else {
-    const bool was_surface = s->surface_picture.has_value();
-    s->DetachDecoderSurface();
-    if ((size_changed || was_surface) &&
-        ANativeWindow_setBuffersGeometry(s->window, w, h, WINDOW_FORMAT_RGBA_8888) != 0) return;
-    ANativeWindow_Buffer buffer{};
-    if (ANativeWindow_lock(s->window, &buffer, nullptr) != 0) return;
-    const bool rendered = buffer.width == static_cast<int>(w) && buffer.height == static_cast<int>(h) &&
-      libyuv::NV12ToABGR(picture.Y(), picture.YStride(), picture.UV(), picture.UVStride(),
-                       static_cast<uint8_t*>(buffer.bits), buffer.stride * 4, w, h) == 0;
-    if (ANativeWindow_unlockAndPost(s->window) != 0 || !rendered) return;
+  const bool is_surface = picture.IsSurface();
+  bool size_changed = false;
+  bool renderer_changed = false;
+  uint64_t frame_id = 0;
+  {
+    std::lock_guard<std::mutex> lock(s->render_mutex);
+    if (s->stopping || !s->window || picture.generation != s->video_generation) return;
+    size_changed = s->width != w || s->height != h;
+    renderer_changed = s->surface_picture.has_value() != is_surface;
+    if (is_surface) {
+      if (picture.RenderSurface(s->window) != 0) return;
+      // Keep a consumed token to detach the codec before Surface destruction,
+      // monitor switching, or CPU rendering after a software fallback.
+      s->surface_picture = picture;
+    } else {
+      const bool was_surface = s->surface_picture.has_value();
+      s->DetachDecoderSurface();
+      if ((size_changed || was_surface) &&
+          ANativeWindow_setBuffersGeometry(s->window, w, h, WINDOW_FORMAT_RGBA_8888) != 0) return;
+      ANativeWindow_Buffer buffer{};
+      if (ANativeWindow_lock(s->window, &buffer, nullptr) != 0) return;
+      const bool rendered = buffer.width == static_cast<int>(w) && buffer.height == static_cast<int>(h) &&
+        libyuv::NV12ToABGR(picture.Y(), picture.YStride(), picture.UV(), picture.UVStride(),
+                         static_cast<uint8_t*>(buffer.bits), buffer.stride * 4, w, h) == 0;
+      if (ANativeWindow_unlockAndPost(s->window) != 0 || !rendered) return;
+    }
+    if (size_changed || renderer_changed) {
+      s->width = w; s->height = h;
+    }
+    frame_id = ++s->frame_id;
   }
   if (size_changed || renderer_changed) {
-    s->width = w; s->height = h;
-    s->Event(5, {{"width", w}, {"height", h}, {"renderer", picture.IsSurface() ? "codec-surface" : "cpu-nv12"}});
+    s->Event(5, {{"width", w}, {"height", h}, {"renderer", is_surface ? "codec-surface" : "cpu-nv12"}});
   }
   // Measure through display submission, using MiniRTC's calibrated capture clock.
   const auto now = MiniRtcGetSystemTimeMicros(s->controller);
@@ -277,7 +286,7 @@ void RenderVideo(Session* s, VideoPicture picture) {
       picture.captured_us, picture.received_us, now);
   Environment scope;
   if (scope.env) {
-    scope.env->CallVoidMethod(s->owner, s->frame_method, static_cast<jlong>(++s->frame_id), latency, static_cast<jint>(w), static_cast<jint>(h));
+    scope.env->CallVoidMethod(s->owner, s->frame_method, static_cast<jlong>(frame_id), latency, static_cast<jint>(w), static_cast<jint>(h));
     if (scope.env->ExceptionCheck()) scope.env->ExceptionClear();
   }
 }
