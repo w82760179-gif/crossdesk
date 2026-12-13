@@ -40,4 +40,21 @@ public class SessionPerformanceTest {
     queue.move(1,0);queue.move(2,0);queue.execute(()->trace.append('K'));queue.move(3,0);
     for(Runnable r:q)r.run();assertEquals("2K3",trace.toString());
  }
+ @Test public void queuedTouchBoundaries(){
+    java.util.List<Runnable> tasks=new java.util.ArrayList<>();
+    StringBuilder trace=new StringBuilder();
+    OrderedPointerQueue q=new OrderedPointerQueue(tasks::add,(x,y)->trace.append('M'),
+        (ids,phases,xs,ys,n)->{
+            assertEquals(2,n);assertEquals(1,phases[0]);assertEquals(7,ids[1]);
+            assertEquals(xs[0],ys[1],0f);trace.append((int)xs[0]);
+        });
+    q.execute(()->trace.append('D'));
+    for(int i=1;i<=6;i++){
+        q.touchMove(new int[]{2,7},new int[]{1,1},new float[]{i,0},new float[]{0,i},2);
+        if(i==3)q.execute(()->trace.append('U'));
+    }
+    q.execute(()->trace.append('C'));
+    for(Runnable r:tasks)r.run();
+    assertEquals("D3U6C",trace.toString());
+ }
 }

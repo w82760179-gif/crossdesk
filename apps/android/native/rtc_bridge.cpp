@@ -75,7 +75,9 @@ struct Session {
   std::set<int> pressed_keys;
   unsigned pressed_buttons = 0;
   float pointer_x = .5f, pointer_y = .5f;
-  android_controller::LatestFrameWorker<VideoPicture> renderer{
+  // Keep this worker attached between frames. Nested guards still retry if
+  // the first attach fails and never detach a borrowed environment.
+  android_controller::LatestFrameWorker<VideoPicture, Environment> renderer{
       [this](VideoPicture picture) { RenderVideo(this, std::move(picture)); }};
   android_controller::FileTransferSession files{
       [this](const char* stream, const char* data, size_t size) {

@@ -7,6 +7,13 @@
 #include <memory>
 #include <vector>
 
+struct TestRenderScope {
+  inline static int opened = 0, closed = 0;
+  inline static std::thread::id owner;
+  TestRenderScope() { owner = std::this_thread::get_id(); ++opened; }
+  ~TestRenderScope() { assert(owner == std::this_thread::get_id()); ++closed; }
+};
+
 int main() {
   using namespace crossdesk::android_controller;
   using namespace std::chrono_literals;
@@ -49,7 +56,9 @@ int main() {
   std::promise<void> started, release, finished;
   auto released = release.get_future();
   std::vector<int> rendered;
-  LatestFrameWorker<std::unique_ptr<int>> worker([&](std::unique_ptr<int> value) {
+  LatestFrameWorker<std::unique_ptr<int>, TestRenderScope> worker([&](std::unique_ptr<int> value) {
+    assert(TestRenderScope::owner == std::this_thread::get_id());
+    assert(TestRenderScope::opened == 1 && TestRenderScope::closed == 0);
     rendered.push_back(*value);
     if (*value == 1) { started.set_value(); released.wait(); }
     if (*value == 4) finished.set_value();
@@ -64,6 +73,7 @@ int main() {
   release.set_value();
   assert(finished.get_future().wait_for(2s) == std::future_status::ready);
   worker.Stop();
+  assert(TestRenderScope::closed == 1);
   assert((rendered == std::vector<int>{1, 4}));
   assert(!worker.Submit(std::make_unique<int>(5)));
   worker.Stop();

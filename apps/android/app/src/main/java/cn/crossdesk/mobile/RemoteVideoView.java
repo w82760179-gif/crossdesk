@@ -69,7 +69,7 @@ final class RemoteVideoView extends FrameLayout implements SurfaceHolder.Callbac
         tabletTouch = value;
         if (!value && tabletTouchActive) {
             tabletTouchActive = false;
-            session.touch(new int[0], new int[0], new float[0], new float[0], 0);
+            session.submitOwnedTouch(new int[0], new int[0], new float[0], new float[0], 0);
         }
     }
     void releasePointerCaptureSafe() {
@@ -185,7 +185,8 @@ final class RemoteVideoView extends FrameLayout implements SurfaceHolder.Callbac
         this.x = x; this.y = y;
         if((flag==1||flag==3||flag==5)&&remoteFocusChanged!=null)remoteFocusChanged.run();
         session.pointer(x,y,flag,wheel);
-        cursor.postInvalidateOnAnimation();
+        // Input callbacks already run on the UI thread. Coalesce redraws in this traversal.
+        cursor.invalidate();
     }
     @Override protected void onSizeChanged(int w,int h,int oldw,int oldh) { post(this::fit); }
     private void moveRelative(float dx, float dy) {
@@ -245,7 +246,7 @@ final class RemoteVideoView extends FrameLayout implements SurfaceHolder.Callbac
                 phases[i] = 1;
             }
         }
-        session.touch(ids, phases, xs, ys, count);
+        session.submitOwnedTouch(ids, phases, xs, ys, count);
         if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
             tabletTouchActive = false;
         }

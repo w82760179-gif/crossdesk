@@ -17,7 +17,8 @@
 namespace crossdesk::android_controller {
 // Rendering may wait for Surface buffers. Never hold up the decoder or build
 // a FIFO of obsolete pictures: keep at most one pending decoded frame.
-template <typename Frame>
+struct EmptyRenderScope {};
+template <typename Frame, typename ThreadScope = EmptyRenderScope>
 class LatestFrameWorker {
  public:
   explicit LatestFrameWorker(std::function<void(Frame)> render)
@@ -50,6 +51,8 @@ class LatestFrameWorker {
 
  private:
   void Run() {
+    // Initialize outside the lock on the first picture. Destroy before join.
+    std::optional<ThreadScope> scope;
     for (;;) {
       std::unique_lock lock(mutex_);
       changed_.wait(lock, [this] { return stopped_ || pending_.has_value(); });
@@ -57,6 +60,7 @@ class LatestFrameWorker {
       Frame frame = std::move(*pending_);
       pending_.reset();
       lock.unlock();
+      if (!scope) scope.emplace();
       render_(std::move(frame));
     }
   }

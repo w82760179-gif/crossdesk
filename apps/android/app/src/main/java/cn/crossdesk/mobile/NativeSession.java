@@ -318,16 +318,14 @@ final class NativeSession implements AutoCloseable {
         if (flag == 0) inputQueue.move(x, y);
         else execute(() -> { if (connected) nPointer(handle, x, y, flag, wheel); });
     }
-    void touch(int[] ids, int[] phases, float[] xs, float[] ys, int count) {
+    // UI transfers fresh arrays to the RTC queue and must never reuse them.
+    void submitOwnedTouch(int[] ids, int[] phases, float[] xs, float[] ys, int count) {
         if (closed || !connected || count < 0 || count > 10) return;
-        int[] cIds = count > 0 ? java.util.Arrays.copyOf(ids, count) : new int[0];
-        int[] cPhases = count > 0 ? java.util.Arrays.copyOf(phases, count) : new int[0];
-        float[] cXs = count > 0 ? java.util.Arrays.copyOf(xs, count) : new float[0];
-        float[] cYs = count > 0 ? java.util.Arrays.copyOf(ys, count) : new float[0];
+        if (ids.length != count || phases.length != count || xs.length != count || ys.length != count) return;
         boolean pureMove = count > 0;
-        for (int i = 0; i < count; i++) { if (cPhases[i] != 1) { pureMove = false; break; } }
-        if (pureMove) inputQueue.touchMove(cIds, cPhases, cXs, cYs, count);
-        else execute(() -> { if (connected) nTouch(handle, cIds, cPhases, cXs, cYs, count); });
+        for (int i = 0; i < count; i++) { if (phases[i] != 1) { pureMove = false; break; } }
+        if (pureMove) inputQueue.touchMove(ids, phases, xs, ys, count);
+        else execute(() -> { if (connected) nTouch(handle, ids, phases, xs, ys, count); });
     }
     void gamepad(int index, boolean isConnected, int buttons, int lt, int rt,
                  int lx, int ly, int rx, int ry, boolean coalesce) {
