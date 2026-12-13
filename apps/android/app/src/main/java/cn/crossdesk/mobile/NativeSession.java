@@ -12,8 +12,8 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.security.KeyStore;
 import java.security.cert.X509Certificate;
-import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
 import javax.net.ssl.TrustManager;
 import javax.net.ssl.TrustManagerFactory;
 import javax.net.ssl.X509TrustManager;
@@ -39,7 +39,7 @@ final class NativeSession implements AutoCloseable {
         default void passwordRejected() { ended(L10n.tr("远端密码错误")); }
     }
     // Serializes all peer creation/API calls/destruction, including across activities.
-    private static final ExecutorService RTC = Executors.newSingleThreadExecutor(r -> new Thread(r, "CrossDesk RTC"));
+    private static final ScheduledExecutorService RTC = Executors.newSingleThreadScheduledExecutor(r -> new Thread(r, "CrossDesk RTC"));
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Context context;
     private volatile Listener listener;
@@ -170,10 +170,12 @@ final class NativeSession implements AutoCloseable {
         Files.write(output.toPath(), pem.toString().getBytes(StandardCharsets.US_ASCII));
         return output;
     }
+    private static final long MOUSE_MOVE_MIN_INTERVAL_NANOS = 11_000_000L; // ~90 Hz coalescing for pure pointer moves
     private final OrderedPointerQueue inputQueue = new OrderedPointerQueue(RTC,
         (x, y) -> { if (!closed && connected) nPointer(handle, x, y, 0, 0); },
         (ids, phases, xs, ys, count) -> { if (!closed && connected) nTouch(handle, ids, phases, xs, ys, count); },
-        (idx, conn, btns, lt, rt, lx, ly, rx, ry) -> { if (!closed && connected) nGamepad(handle, idx, conn, btns, lt, rt, lx, ly, rx, ry); });
+        (idx, conn, btns, lt, rt, lx, ly, rx, ry) -> { if (!closed && connected) nGamepad(handle, idx, conn, btns, lt, rt, lx, ly, rx, ry); },
+        MOUSE_MOVE_MIN_INTERVAL_NANOS);
     private void execute(Runnable task) {
         inputQueue.execute(() -> { if (!closed) task.run(); });
     }
@@ -410,7 +412,7 @@ final class NativeSession implements AutoCloseable {
     }
     @Override public void close() {
         if (closed) return;
-        closed = true; main.removeCallbacks(timeout);main.removeCallbacks(statisticsTick);main.removeCallbacks(fileTick);
+        closed = true; inputQueue.clearPending(); main.removeCallbacks(timeout);main.removeCallbacks(statisticsTick);main.removeCallbacks(fileTick);
         RTC.execute(() -> {
             main.removeCallbacks(timeout);
             if (audio != null) { audio.close(); audio = null; }

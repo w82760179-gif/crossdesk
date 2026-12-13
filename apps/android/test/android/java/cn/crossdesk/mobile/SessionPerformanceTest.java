@@ -57,4 +57,48 @@ public class SessionPerformanceTest {
     for(Runnable r:tasks)r.run();
     assertEquals("D3U6C",trace.toString());
  }
+ @Test public void throttledPointerMovesAndClickBarrier(){
+    java.util.List<Runnable> tasks=new java.util.ArrayList<>();
+    java.util.List<Runnable> scheduled=new java.util.ArrayList<>();
+    java.util.List<Long> delays=new java.util.ArrayList<>();
+    long[] now={0L};
+    StringBuilder trace=new StringBuilder();
+    OrderedPointerQueue queue=new OrderedPointerQueue(
+        tasks::add,
+        (cmd,delay)->{scheduled.add(cmd);delays.add(delay);return null;},
+        ()->now[0],
+        (x,y)->trace.append((int)x).append(','),
+        null,null,11_000_000L);
+    // First move dispatches immediately with 0ms delay.
+    queue.move(10,0);
+    assertEquals(1,tasks.size());
+    assertTrue(scheduled.isEmpty());
+    tasks.remove(0).run();
+    assertEquals("10,",trace.toString());
+    // Subsequent moves within 11ms coalesce into one scheduled dispatch.
+    now[0]=3_000_000L;queue.move(20,0);
+    now[0]=6_000_000L;queue.move(30,0);
+    now[0]=9_000_000L;queue.move(40,0);
+    assertTrue(tasks.isEmpty());
+    assertEquals(1,scheduled.size());
+    assertEquals(8_000_000L,(long)delays.get(0));
+    now[0]=11_000_000L;scheduled.remove(0).run();
+    assertEquals("10,40,",trace.toString());
+    // Barrier execute() flushes the latest delayed move strictly before click.
+    now[0]=15_000_000L;queue.move(50,0);
+    now[0]=16_000_000L;queue.move(60,0);
+    assertEquals(1,scheduled.size());
+    now[0]=17_000_000L;queue.execute(()->trace.append("CLICK,"));
+    assertEquals(2,tasks.size());
+    while(!tasks.isEmpty())tasks.remove(0).run();
+    // Stale scheduled timer firing after flush must be a no-op.
+    now[0]=22_000_000L;scheduled.remove(0).run();
+    assertEquals("10,40,60,CLICK,",trace.toString());
+    // After >=11ms idle, next move dispatches immediately again.
+    now[0]=40_000_000L;queue.move(70,0);
+    assertEquals(1,tasks.size());
+    assertTrue(scheduled.isEmpty());
+    tasks.remove(0).run();
+    assertEquals("10,40,60,CLICK,70,",trace.toString());
+ }
 }
